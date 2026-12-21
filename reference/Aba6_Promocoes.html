@@ -1,0 +1,217 @@
+<!-- =========================================================================
+     ABA 6: PROMOÇÕES, DESCONTOS & REBATE (PROMOCIONAL 3P)
+     Controlador JS: Scripts_CancelPromo.html
+     ========================================================================= -->
+<section id="tab_promo" role="tabpanel" aria-labelledby="tabBtn_promo" class="hidden space-y-5">
+
+  <!-- 1. BARRA DE STATUS DAS CAMPANHAS + ESCOPO DE PEDIDOS -->
+  <section aria-label="Status das campanhas e escopo promocional" class="panel-card !py-3 !px-4 space-y-3">
+    <div class="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-3">
+        <span class="text-xs font-bold uppercase tracking-wider text-slate-500">Status da Campanha:</span>
+        <div role="group" aria-label="Filtrar campanhas por status" class="inline-flex flex-wrap rounded-lg border border-slate-300 bg-slate-100 p-0.5">
+          <button type="button" onclick="setPromoLifecycleFilter('ALL')" id="promoLifeBtn_ALL" aria-pressed="true" class="px-3 py-1.5 text-xs font-semibold rounded-md bg-blue-600 text-white shadow-sm transition">
+            Todas
+          </button>
+          <button type="button" onclick="setPromoLifecycleFilter('ACTIVE')" id="promoLifeBtn_ACTIVE" aria-pressed="false" class="px-3 py-1.5 text-xs font-semibold rounded-md text-slate-600 hover:text-slate-900 transition">
+            Ativas
+          </button>
+          <button type="button" onclick="setPromoLifecycleFilter('PENDING')" id="promoLifeBtn_PENDING" aria-pressed="false" class="px-3 py-1.5 text-xs font-semibold rounded-md text-slate-600 hover:text-slate-900 transition">
+            Em Aprovação
+          </button>
+          <button type="button" onclick="setPromoLifecycleFilter('ENDED')" id="promoLifeBtn_ENDED" aria-pressed="false" class="px-3 py-1.5 text-xs font-semibold rounded-md text-slate-600 hover:text-slate-900 transition">
+            Encerradas
+          </button>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <span id="promoPortfolioBadge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 tabular-nums">
+          Ativas: - • Em Aprovação: - • Encerradas: -
+        </span>
+      </div>
+    </div>
+
+    <div class="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-3">
+        <span class="text-xs font-bold uppercase tracking-wider text-slate-500">Pedidos:</span>
+        <div role="group" aria-label="Alternar escopo entre pedidos ativos e todos aprovados" class="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5">
+          <button type="button" onclick="setPromoOrderScope('ACTIVE')" id="promoScopeBtn_ACTIVE" aria-pressed="true" class="px-3 py-1 text-xs font-semibold rounded-md bg-emerald-600 text-white shadow-sm transition">
+            Ativos (Líquido de Cancelados)
+          </button>
+          <button type="button" onclick="setPromoOrderScope('ALL')" id="promoScopeBtn_ALL" aria-pressed="false" class="px-3 py-1 text-xs font-semibold rounded-md text-slate-600 hover:text-slate-900 transition">
+            Todos Aprovados (Bruto Jarvis)
+          </button>
+        </div>
+        <p id="promoScopeHint" class="panel-subtitle">
+          Considerando pedidos aprovados/entregues sem cancelamento posterior
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Alerta condicional quando PROMO_CUBE ainda não foi populado -->
+  <div id="promoEmptyAlert" role="alert" class="hidden bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-xl text-xs">
+    <strong>Atenção:</strong> O bloco <code>PROMO_CUBE</code> ainda não retornou registros para este período. Execute <code>executarAtualizacaoDiariaBQ()</code> no <strong>AgendadorETL.gs</strong> para carregar o histórico de campanhas e rebate do <code>promocional3p</code>.
+  </div>
+
+  <!-- 2. INDICADORES DE ALAVANCAGEM PROMOCIONAL & REBATE (6 KPIs) -->
+  <section aria-label="Indicadores de promoções, descontos e rebate" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+    <article class="kpi-card kpi-card-base animate-enter delay-1 border-t-blue-600">
+      <p class="kpi-label">GMV Promocionado</p>
+      <p class="kpi-value text-slate-900" id="promoKpiGmv">R$ 0,00</p>
+      <p class="kpi-sub" id="promoKpiGmvShare">0,0% do GMV • 0 ped.</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-2 border-t-amber-500">
+      <p class="kpi-label">Desconto Total Aplicado</p>
+      <p class="kpi-value text-amber-600" id="promoKpiDiscount">R$ 0,00</p>
+      <p class="kpi-sub" id="promoKpiMarkdownGross">0,0% markdown bruto</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-3 border-t-emerald-500">
+      <p class="kpi-label">Rebate Magalu (Subsídio)</p>
+      <p class="kpi-value text-emerald-600" id="promoKpiRebate">R$ 0,00</p>
+      <p class="text-xs font-semibold text-emerald-700 mt-1" id="promoKpiMagaluShare">0,0% coberto pelo Magalu</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-4 border-t-rose-500">
+      <p class="kpi-label">Investimento Líq. Seller</p>
+      <p class="kpi-value text-rose-600" id="promoKpiSellerCost">R$ 0,00</p>
+      <p class="kpi-sub" id="promoKpiMarkdownNet">0,0% markdown líquido</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-5 border-t-indigo-500">
+      <p class="kpi-label">ROI / Alavancagem Seller</p>
+      <p class="kpi-value text-indigo-600" id="promoKpiRoi">0,0x</p>
+      <p class="kpi-sub" id="promoKpiRoiSub">GMV por R$ 1 NocNoc</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-6 border-t-cyan-500">
+      <p class="kpi-label">Ticket Médio c/ Promo</p>
+      <p class="kpi-value text-slate-900" id="promoKpiTicket">R$ 0,00</p>
+      <p class="kpi-sub" id="promoKpiTicketDiff">vs. R$ 0,00 geral</p>
+    </article>
+  </section>
+
+  <!-- 3. EVOLUÇÃO DE FUNDING + MIX POR MECÂNICA PROMOCIONAL -->
+  <section aria-label="Evolução de funding promocional e mix por mecânica" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <article aria-labelledby="promoTrendTitle" class="panel-card lg:col-span-8">
+      <header class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+          <h2 id="promoTrendTitle" class="panel-title">Evolução Diária: Rebate Magalu vs. Custo Seller & % Cobertura</h2>
+          <p class="text-xs text-slate-400">Clique em uma barra para isolar o período em todas as abas</p>
+        </div>
+        <div role="group" aria-label="Modo de visualização da evolução promocional" class="segmented-group text-xs">
+          <button type="button" onclick="setPromoChartMode('funding')" id="promoChartBtn_funding" class="px-2.5 py-1 rounded-md font-semibold bg-white text-blue-600 shadow-sm transition">Funding (R$)</button>
+          <button type="button" onclick="setPromoChartMode('gmv')" id="promoChartBtn_gmv" class="px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition">GMV Promo vs. % Desc.</button>
+        </div>
+      </header>
+      <div class="h-72">
+        <canvas id="promoTrendChart" aria-label="Gráfico de evolução diária de rebate Magalu, custo seller e cobertura"></canvas>
+      </div>
+    </article>
+
+    <article aria-labelledby="promoTypeTitle" class="panel-card lg:col-span-4">
+      <header class="mb-3">
+        <h2 id="promoTypeTitle" class="panel-title">Mix por Mecânica Promocional</h2>
+        <p class="text-xs text-slate-400">Clique em uma fatia para filtrar Campanha (% OFF) ou Cupom</p>
+      </header>
+      <div class="h-72">
+        <canvas id="promoTypeChart" aria-label="Gráfico de rosca com distribuição de descontos por mecânica promocional"></canvas>
+      </div>
+    </article>
+  </section>
+
+  <!-- 4. PERFORMANCE POR CAMPANHA + CATEGORIAS SUBSIDIADAS & PORTFÓLIO DE ADESÃO -->
+  <section aria-label="Ranking de campanhas, categorias subsidiadas e adesão" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <article aria-labelledby="promoCampaignTitle" class="panel-card lg:col-span-7">
+      <header class="mb-3">
+        <h2 id="promoCampaignTitle" class="panel-title">Performance por Campanha / Cupom (Clique para cruzar SKUs e séries)</h2>
+        <p class="panel-subtitle">Comparativo de volume gerado, subsídio Magalu (% cobertura) e custo líquido NocNoc</p>
+      </header>
+
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col" class="py-2 pr-2 sortable" onclick="sortTable('promoCampaigns', 'campaign')">Campanha</th>
+              <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('promoCampaigns', 'orders')">Ped.</th>
+              <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('promoCampaigns', 'gmv')">GMV Promo</th>
+              <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('promoCampaigns', 'discount')">Desconto</th>
+              <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('promoCampaigns', 'rebate')">Rebate Magalu ▾</th>
+              <th scope="col" class="py-2 px-2 w-28 sortable" onclick="sortTable('promoCampaigns', 'shareMagalu')">% Magalu</th>
+              <th scope="col" class="py-2 pl-2 text-right sortable" onclick="sortTable('promoCampaigns', 'sellerCost')">Custo Seller</th>
+            </tr>
+          </thead>
+          <tbody id="promoCampaignTableBody"></tbody>
+        </table>
+      </div>
+    </article>
+
+    <article aria-label="Categorias subsidiadas e portfólio de campanhas" class="panel-card lg:col-span-5 space-y-5">
+      <div>
+        <header class="mb-2.5">
+          <h2 id="promoCatTitle" class="panel-title mb-0.5">Top Categorias Subsidiadas</h2>
+          <p class="text-xs text-slate-400">Clique em uma categoria para cruzar com Catálogo e SKUs</p>
+        </header>
+        <div class="h-52">
+          <canvas id="promoCatChart" aria-label="Gráfico horizontal empilhado de rebate e custo seller por categoria"></canvas>
+        </div>
+      </div>
+
+      <div class="pt-3 border-t border-slate-100">
+        <header class="flex items-center justify-between mb-2">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600">Portfólio de Campanhas & Vigência</h3>
+          <span id="promoPortfolioCount" class="text-[11px] font-medium text-slate-500">0 campanhas</span>
+        </header>
+        <div class="table-scroll max-h-64 overflow-y-auto pr-1">
+          <table class="data-table !text-xs">
+            <thead>
+              <tr class="!text-[10px] !text-slate-400">
+                <th scope="col" class="py-1.5 pr-2">Campanha, Tipo & Vigência</th>
+                <th scope="col" class="py-1.5 px-2">Status</th>
+                <th scope="col" class="py-1.5 px-2">Adesão</th>
+                <th scope="col" class="py-1.5 pl-2 text-right">SKUs</th>
+              </tr>
+            </thead>
+            <tbody id="promoAdhesionTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </article>
+  </section>
+
+  <!-- 5. TOP SKUs ALAVANCADOS POR PROMOÇÃO & REBATE -->
+  <section aria-labelledby="promoSkuTableTitle" class="panel-card !border-emerald-200">
+    <header class="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <div>
+        <h2 id="promoSkuTableTitle" class="panel-title !text-emerald-800">Top SKUs Alavancados por Promoções & Rebate no Período</h2>
+        <p class="panel-subtitle">Clique em um produto para filtrar sua campanha principal ou pesquise por SKU, título ou categoria</p>
+      </div>
+      <label for="promoSkuSearch" class="sr-only">Buscar SKU, produto, campanha ou loja</label>
+      <input type="search" id="promoSkuSearch" oninput="renderPromoTab()" placeholder="Buscar SKU, produto, campanha ou loja..." class="border border-slate-300 rounded-lg px-3 py-1.5 text-xs w-64 focus:ring-2 focus:ring-emerald-500 focus:outline-none">
+    </header>
+
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col" class="py-2 pr-2 sortable" onclick="sortTable('promoSkus', 'seller_id')">Loja</th>
+            <th scope="col" class="py-2 px-2 sortable" onclick="sortTable('promoSkus', 'sku')">SKU (Nav ID)</th>
+            <th scope="col" class="py-2 px-2 sortable" onclick="sortTable('promoSkus', 'product_title')">Produto</th>
+            <th scope="col" class="py-2 px-2 sortable" onclick="sortTable('promoSkus', 'top_campaign')">Campanha Principal</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('promoSkus', 'units')">Itens</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('promoSkus', 'promo_gmv')">GMV Promo</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('promoSkus', 'discount')">Desconto</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('promoSkus', 'rebate')">Rebate Magalu ▾</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('promoSkus', 'seller_cost')">Custo Seller</th>
+            <th scope="col" class="py-2 pl-2 text-right sortable" onclick="sortTable('promoSkus', 'net_md_pct')">% MD Líq.</th>
+          </tr>
+        </thead>
+        <tbody id="promoSkuTableBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+</section>

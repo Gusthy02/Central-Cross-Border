@@ -1,0 +1,138 @@
+<!-- =========================================================================
+     ABA 5: CANCELAMENTOS & REEMBOLSOS (GIBA)
+     Controlador JS: Scripts_CancelPromo.html
+     ========================================================================= -->
+<section id="tab_cancel" role="tabpanel" aria-labelledby="tabBtn_cancel" class="hidden space-y-6">
+
+  <!-- 1. INDICADORES DE CANCELAMENTOS E REEMBOLSOS (6 KPIs) -->
+  <section aria-label="Indicadores de cancelamentos e reembolsos" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+    <article class="kpi-card kpi-card-base animate-enter delay-1 border-t-rose-600">
+      <p class="kpi-label">Tickets c/ Reembolso</p>
+      <p class="kpi-value text-rose-600" id="cancKpiTickets">0</p>
+      <p class="kpi-sub" id="cancKpiRateSub">0,0% dos subpedidos</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-2 border-t-orange-500">
+      <p class="kpi-label">Itens Reembolsados</p>
+      <p class="kpi-value text-slate-900" id="cancKpiUnits">0</p>
+      <p class="kpi-sub" id="cancKpiUnitsSub">0,0 itens por ticket</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-3 border-t-red-500">
+      <p class="kpi-label">GMV Reembolsado Est.</p>
+      <p class="kpi-value text-slate-900" id="cancKpiGmv">R$ 0,00</p>
+      <p class="kpi-sub" id="cancKpiGmvShare">0,0% do GMV</p>
+    </article>
+
+    <article id="cardCancPre" role="button" tabindex="0" onclick="toggleFilter('cancelStage', '1. Pré-Postagem (Expedição)')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleFilter('cancelStage','1. Pré-Postagem (Expedição)');}" title="Clique para isolar reembolsos antes da postagem" class="kpi-card kpi-card-base cursor-pointer animate-enter delay-4 border-t-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-400">
+      <p class="kpi-label">Pré-Postagem (Seller) ▾</p>
+      <p class="kpi-value text-amber-600" id="cancKpiPrePct">0,0%</p>
+      <p class="kpi-sub" id="cancKpiPreSub">0 tickets na expedição</p>
+    </article>
+
+    <article id="cardCancPost" role="button" tabindex="0" onclick="toggleFilter('cancelStage', '2. Em Trânsito (Pós-Postagem)')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleFilter('cancelStage','2. Em Trânsito (Pós-Postagem)');}" title="Clique para isolar reembolsos em trânsito" class="kpi-card kpi-card-base cursor-pointer animate-enter delay-5 border-t-purple-500 focus:outline-none focus:ring-2 focus:ring-purple-400">
+      <p class="kpi-label">Trânsito & Pós-Entrega ▾</p>
+      <p class="kpi-value text-purple-600" id="cancKpiPostPct">0,0%</p>
+      <p class="kpi-sub" id="cancKpiPostSub">0 trânsito • 0 devolução</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-6 border-t-slate-700">
+      <p class="kpi-label">Principal Motivo Giba</p>
+      <p class="text-sm font-bold text-slate-900 mt-1.5 line-clamp-2 leading-snug" id="cancKpiTopReason">-</p>
+      <p class="text-xs text-rose-600 font-semibold mt-1" id="cancKpiTopReasonSub">0% dos reembolsos</p>
+    </article>
+  </section>
+
+  <!-- 2. EVOLUÇÃO TEMPORAL DE REEMBOLSOS + MOMENTO DO CANCELAMENTO -->
+  <section aria-label="Evolução temporal e momento dos cancelamentos" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <article aria-labelledby="cancelTrendTitle" class="panel-card lg:col-span-8">
+      <header class="mb-3">
+        <h2 id="cancelTrendTitle" class="panel-title">Evolução Diária: Tickets de Reembolso vs. GMV Estimado (R$)</h2>
+        <p class="text-xs text-slate-400">Clique em uma barra para isolar o período de reembolso</p>
+      </header>
+      <div class="h-72">
+        <canvas id="cancelTrendChart" aria-label="Gráfico de evolução diária de tickets de reembolso e GMV estimado"></canvas>
+      </div>
+    </article>
+
+    <article aria-labelledby="cancelStageTitle" class="panel-card lg:col-span-4">
+      <header class="mb-3">
+        <h2 id="cancelStageTitle" class="panel-title">Momento do Cancelamento</h2>
+        <p class="text-xs text-slate-400">Clique em uma fatia para filtrar o estágio logístico</p>
+      </header>
+      <div class="h-72">
+        <canvas id="cancelStageChart" aria-label="Gráfico de rosca com distribuição de reembolsos por estágio logístico"></canvas>
+      </div>
+    </article>
+  </section>
+
+  <!-- 3. PARETO DE MOTIVOS GIBA + CATEGORIAS & UFs IMPACTADAS -->
+  <section aria-label="Motivos de cancelamento, categorias e estados mais impactados" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <article aria-labelledby="cancelReasonTitle" class="panel-card lg:col-span-6">
+      <header class="mb-3">
+        <h2 id="cancelReasonTitle" class="panel-title">Pareto: Top 10 Motivos de Cancelamento (Giba)</h2>
+        <p class="text-xs text-slate-400">Clique em uma barra para filtrar categorias e SKUs daquele motivo</p>
+      </header>
+      <div class="h-80">
+        <canvas id="cancelReasonChart" aria-label="Gráfico horizontal dos 10 principais motivos de cancelamento no Giba"></canvas>
+      </div>
+    </article>
+
+    <article aria-labelledby="cancelCategoryTitle" class="panel-card lg:col-span-6">
+      <header class="mb-3">
+        <h2 id="cancelCategoryTitle" class="panel-title">Categorias Comerciais Mais Impactadas</h2>
+        <p class="text-xs text-slate-400">Clique em uma categoria para cruzar com os SKUs abaixo e com as Abas 1, 3 e 6</p>
+      </header>
+
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col" class="py-2 pr-2 sortable" onclick="sortTable('cancelCats', 'category')">Categoria</th>
+              <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('cancelCats', 'tickets')">Tickets</th>
+              <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('cancelCats', 'units')">Itens</th>
+              <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('cancelCats', 'gmv')">GMV Est. ▾</th>
+              <th scope="col" class="py-2 pl-2 w-24">Share</th>
+            </tr>
+          </thead>
+          <tbody id="cancelCategoryTableBody"></tbody>
+        </table>
+      </div>
+
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Estados (UF) com Maior Volume de Reembolso</h3>
+      <div id="cancelUfPills" class="flex flex-wrap gap-1.5"></div>
+    </article>
+  </section>
+
+  <!-- 4. TOP SKUs OFENSORES DE CANCELAMENTO & REEMBOLSO -->
+  <section aria-labelledby="cancelSkuTableTitle" class="panel-card !border-rose-200">
+    <header class="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <div>
+        <h2 id="cancelSkuTableTitle" class="panel-title !text-rose-700">Top SKUs Ofensores de Cancelamento & Reembolso no Período</h2>
+        <p class="panel-subtitle">Clique em uma linha para filtrar o motivo ou busque por código SKU, produto ou categoria</p>
+      </div>
+      <label for="cancelSkuSearch" class="sr-only">Buscar SKU, título, motivo ou loja</label>
+      <input type="search" id="cancelSkuSearch" oninput="renderCancelTab()" placeholder="Buscar SKU, título, motivo ou loja..." class="border border-slate-300 rounded-lg px-3 py-1.5 text-xs w-64 focus:ring-2 focus:ring-blue-500 focus:outline-none">
+    </header>
+
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col" class="py-2 pr-2 sortable" onclick="sortTable('cancelSkus', 'seller_id')">Loja</th>
+            <th scope="col" class="py-2 px-2 sortable" onclick="sortTable('cancelSkus', 'sku')">SKU</th>
+            <th scope="col" class="py-2 px-2 sortable" onclick="sortTable('cancelSkus', 'product_title')">Produto</th>
+            <th scope="col" class="py-2 px-2 sortable" onclick="sortTable('cancelSkus', 'category_name')">Categoria</th>
+            <th scope="col" class="py-2 px-2 sortable" onclick="sortTable('cancelSkus', 'cancel_stage')">Momento</th>
+            <th scope="col" class="py-2 px-2 sortable" onclick="sortTable('cancelSkus', 'reason')">Motivo Giba</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('cancelSkus', 'tickets')">Tickets</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('cancelSkus', 'units')">Itens ▾</th>
+            <th scope="col" class="py-2 pl-2 text-right sortable" onclick="sortTable('cancelSkus', 'est_gmv')">GMV Est.</th>
+          </tr>
+        </thead>
+        <tbody id="cancelSkuTableBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+</section>

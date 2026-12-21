@@ -1,0 +1,1477 @@
+<script>
+  const FC_IDX = Object.freeze({
+    DATE: 0, SELLER: 1, PROC_ORD: 2, CAPT_ORD: 3, SESSIONS: 4,
+    PROC_GMV: 5, CAPT_GMV: 6, REBATE: 7, COMM_BRL: 8,
+    PROC_ORD_ACT: 9, PROC_GMV_ACT: 10
+  });
+
+  let cbtForecastMetric = 'gmv'; // 'gmv' | 'orders' | 'sessions' | 'rebate'
+  let cbtForecastView = 'daily'; // 'daily' | 'pacing'
+  let cbtSimAdj = { traffic: 0, conv: 0, ticket: 0 };
+  let cbtWhatIfOpen = false;
+
+  function toggleCbtWhatIfDrawer() {
+    cbtWhatIfOpen = !cbtWhatIfOpen;
+    const drawer = document.getElementById('cbtWhatIfDrawer');
+    const btn = document.getElementById('btnToggleWhatIf');
+    if (drawer) drawer.classList.toggle('hidden', !cbtWhatIfOpen);
+    if (btn) btn.setAttribute('aria-expanded', String(cbtWhatIfOpen));
+    syncWhatIfToggleLabel_();
+  }
+
+  function syncWhatIfToggleLabel_() {
+    const lbl = document.getElementById('btnToggleWhatIfLabel');
+    const btn = document.getElementById('btnToggleWhatIf');
+    if (!lbl || !btn) return;
+    const isSim = cbtSimAdj.traffic !== 0 || cbtSimAdj.conv !== 0 || cbtSimAdj.ticket !== 0;
+    const arrow = cbtWhatIfOpen ? '▴' : '▾';
+    lbl.textContent = isSim ? `Simulação Ativa ${arrow}` : `Simular Cenários ${arrow}`;
+    btn.className = isSim
+      ? 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 text-[#0086ff] border border-blue-200 transition'
+      : 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 transition';
+  }
+  let cbtMatrixSort = { key: 'gmv', dir: 'desc' };
+  let lastCbtSellerRows = [];
+  let lastCbtBriefingSnapshot = null;
+
+  function setCbtForecastMetric(metric) {
+    cbtForecastMetric = metric;
+    ['gmv', 'orders', 'sessions', 'rebate'].forEach(m => {
+      setSegmentButtonState('cbtForecastMetric_' + m, m === metric, CLS_METRIC_BTN_ON, CLS_METRIC_BTN_OFF);
+    });
+    renderCbtDiagnosticTab();
+  }
+
+  function setCbtForecastView(view) {
+    cbtForecastView = view;
+    ['daily', 'pacing'].forEach(v => {
+      setSegmentButtonState('cbtForecastView_' + v, v === view, CLS_METRIC_BTN_ON, CLS_METRIC_BTN_OFF);
+    });
+    renderCbtDiagnosticTab();
+  }
+
+  function applyCbtScenario(type) {
+    const presets = {
+      CONS: { traffic: -10, conv: -5, ticket: 0 },
+      BASE: { traffic: 0, conv: 0, ticket: 0 },
+      OPT:  { traffic: 15, conv: 10, ticket: 5 }
+    };
+    cbtSimAdj = { ...(presets[type] || presets.BASE) };
+
+    ['CONS', 'BASE', 'OPT'].forEach(k => {
+      setSegmentButtonState('cbtSimScenario_' + k, k === type, CLS_MODE_BTN_ON, CLS_MODE_BTN_OFF);
+    });
+
+    document.getElementById('cbtSimTrafficSlider').value = cbtSimAdj.traffic;
+    document.getElementById('cbtSimConvSlider').value = cbtSimAdj.conv;
+    document.getElementById('cbtSimTicketSlider').value = cbtSimAdj.ticket;
+    updateCbtSliderLabels();
+    renderCbtDiagnosticTab();
+  }
+
+  function onCbtSliderInput() {
+    cbtSimAdj.traffic = Number(document.getElementById('cbtSimTrafficSlider').value || 0);
+    cbtSimAdj.conv = Number(document.getElementById('cbtSimConvSlider').value || 0);
+    cbtSimAdj.ticket = Number(document.getElementById('cbtSimTicketSlider').value || 0);
+
+    ['CONS', 'BASE', 'OPT'].forEach(k => {
+      setSegmentButtonState('cbtSimScenario_' + k, false, CLS_MODE_BTN_ON, CLS_MODE_BTN_OFF);
+    });
+    updateCbtSliderLabels();
+    renderCbtDiagnosticTab();
+  }
+
+  function updateCbtSliderLabels() {
+    const fmtSign = (v) => (v > 0 ? `+${v}%` : `${v}%`);
+    document.getElementById('cbtSimTrafficVal').textContent = fmtSign(cbtSimAdj.traffic);
+    document.getElementById('cbtSimConvVal').textContent = fmtSign(cbtSimAdj.conv);
+    document.getElementById('cbtSimTicketVal').textContent = fmtSign(cbtSimAdj.ticket);
+  }
+
+  function sortCbtMatrix(key) {
+    if (cbtMatrixSort.key === key) {
+      cbtMatrixSort.dir = cbtMatrixSort.dir === 'desc' ? 'asc' : 'desc';
+    } else {
+      cbtMatrixSort.key = key;
+      cbtMatrixSort.dir = 'desc';
+    }
+    renderCbtDiagnosticTab();
+  }
+
+  function shiftIsoClient(isoDate, deltaDays) {
+    const ms = new Date(isoDate + 'T12:00:00Z').getTime();
+    return new Date(ms + deltaDays * 86400000).toISOString().slice(0, 10);
+  }
+
+  function getDowClient(isoDate) {
+    return new Date(isoDate + 'T12:00:00Z').getUTCDay();
+  }
+
+  function getMonthBucketClient(isoDate) {
+    const day = Number(isoDate.slice(8, 10));
+    if (day <= 10) return 0; // Início de mês (Payday BR / 5º dia útil)
+    if (day <= 20) return 1; // Meio de mês
+    return 2;                // Fim de mês
+  }
+
+  function calcMedian(arr) {
+    if (!arr.length) return 0;
+    const sorted = arr.slice().sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+
+  /**
+   * Núcleo estatístico Forecast 2.0:
+   * Winsorization + Sazonalidade DOW + Efeito Quinzena BR + Holt Linear Amortecido
+   */
+  function fitHoltWintersCore(closedDates, seriesMap) {
+    const rawVals = closedDates.map(d => Math.max(0, seriesMap[d] || 0));
+    const positiveVals = rawVals.filter(v => v > 0);
+    const med = calcMedian(positiveVals);
+    const absDevs = positiveVals.map(v => Math.abs(v - med));
+    const mad = calcMedian(absDevs);
+    const upperCap = med > 0 ? Math.min(med * 1.85, med + 2.5 * mad) : Infinity;
+
+    const cleanVals = rawVals.map(v => (v > upperCap ? upperCap : v));
+    const n = cleanVals.length;
+    const overallAvg = cleanVals.reduce((a, b) => a + b, 0) / Math.max(1, n);
+
+    const dowSums = Array(7).fill(0);
+    const dowCounts = Array(7).fill(0);
+    closedDates.forEach((d, i) => {
+      const dow = getDowClient(d);
+      dowSums[dow] += cleanVals[i];
+      dowCounts[dow] += 1;
+    });
+
+    const dampDow = Math.min(1, n / 21);
+    const rawDow = dowSums.map((s, idx) => (dowCounts[idx] > 0 && overallAvg > 0) ? (s / dowCounts[idx]) / overallAvg : 1);
+    const dampedDow = rawDow.map(v => Math.max(0.55, Math.min(1.65, 1 + (v - 1) * dampDow)));
+    const dowMean = dampedDow.reduce((a, b) => a + b, 0) / 7;
+    const dowIdx = dampedDow.map(v => dowMean > 0 ? v / dowMean : 1);
+
+    let calIdx = [1, 1, 1];
+    if (n >= 45 && overallAvg > 0) {
+      const calSums = [0, 0, 0];
+      const calCounts = [0, 0, 0];
+      closedDates.forEach((d, i) => {
+        const b = getMonthBucketClient(d);
+        const deseasonDow = cleanVals[i] / (dowIdx[getDowClient(d)] || 1);
+        calSums[b] += deseasonDow;
+        calCounts[b] += 1;
+      });
+      const calAvg = calSums.reduce((a, b) => a + b, 0) / Math.max(1, n);
+      if (calAvg > 0) {
+        const rawCal = calSums.map((s, idx) => calCounts[idx] >= 5 ? (s / calCounts[idx]) / calAvg : 1);
+        const dampedCal = rawCal.map(v => Math.max(0.86, Math.min(1.16, 1 + (v - 1) * 0.6)));
+        const calMean = dampedCal.reduce((a, b) => a + b, 0) / 3;
+        calIdx = dampedCal.map(v => calMean > 0 ? v / calMean : 1);
+      }
+    }
+
+    const deseason = closedDates.map((d, i) => {
+      const sFactor = (dowIdx[getDowClient(d)] || 1) * (calIdx[getMonthBucketClient(d)] || 1);
+      return cleanVals[i] / sFactor;
+    });
+
+    const alpha = 0.22;
+    const beta = 0.05;
+    const phi = 0.78;
+
+    const initLen = Math.min(7, n);
+    let level = deseason.slice(0, initLen).reduce((a, b) => a + b, 0) / initLen;
+    let trend = 0;
+    const errors = [];
+
+    for (let i = 0; i < n; i++) {
+      const predDeseason = Math.max(0, level + phi * trend);
+      const sFactor = (dowIdx[getDowClient(closedDates[i])] || 1) * (calIdx[getMonthBucketClient(closedDates[i])] || 1);
+      errors.push(cleanVals[i] - predDeseason * sFactor);
+
+      const prevLevel = level;
+      level = alpha * deseason[i] + (1 - alpha) * (level + phi * trend);
+      trend = beta * (level - prevLevel) + (1 - beta) * phi * trend;
+    }
+
+    const maxDailyTrend = Math.max(level * 0.025, 1);
+    trend = Math.max(-maxDailyTrend, Math.min(maxDailyTrend, trend));
+
+    const recentErrors = errors.slice(-21);
+    const rmse = Math.sqrt(recentErrors.reduce((acc, e) => acc + e * e, 0) / Math.max(1, recentErrors.length));
+
+    const predictAt = (isoDate, stepH) => {
+      let phiSum = 0;
+      let pPow = phi;
+      for (let k = 1; k <= stepH; k++) {
+        phiSum += pPow;
+        pPow *= phi;
+      }
+      const sFactor = (dowIdx[getDowClient(isoDate)] || 1) * (calIdx[getMonthBucketClient(isoDate)] || 1);
+      const point = Math.max(0, (level + phiSum * trend) * sFactor);
+      const spread = rmse * Math.sqrt(1 + (stepH - 1) / 14);
+      return {
+        val: point,
+        low: Math.max(0, point - spread),
+        high: point + spread
+      };
+    };
+
+    return { predictAt, dowIdx, calIdx, level, trend, rmse };
+  }
+
+  function buildDailyForecastModel(seriesMap, todayIso, horizonDays) {
+    const rawDates = Object.keys(seriesMap).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+    const closedRaw = rawDates.filter(d => d < todayIso);
+
+    if (closedRaw.length < 5) {
+      return {
+        histDates: closedRaw, futureDates: [], forecast: {},
+        mtdActual: 0, mtdEndEst: 0, mtdSeries: [],
+        wapePct: null, accuracyPct: null
+      };
+    }
+
+    const lastClosed = shiftIsoClient(todayIso, -1);
+    const minDate = closedRaw[0];
+    const startTrain = shiftIsoClient(lastClosed, -88) > minDate ? shiftIsoClient(lastClosed, -88) : minDate;
+    const closedDates = [];
+    for (let d = startTrain; d <= lastClosed; d = shiftIsoClient(d, 1)) {
+      closedDates.push(d);
+    }
+
+    const model = fitHoltWintersCore(closedDates, seriesMap);
+
+    let wapePct = null;
+    let accuracyPct = null;
+    if (closedDates.length >= 28) {
+      const testLen = 14;
+      const btTrain = closedDates.slice(0, -testLen);
+      const btTest = closedDates.slice(-testLen);
+      const btModel = fitHoltWintersCore(btTrain, seriesMap);
+
+      let sumAbsErr = 0;
+      let sumActual = 0;
+      btTest.forEach((d, idx) => {
+        const act = Math.max(0, seriesMap[d] || 0);
+        const pred = btModel.predictAt(d, idx + 1).val;
+        sumAbsErr += Math.abs(act - pred);
+        sumActual += act;
+      });
+
+      if (sumActual > 0) {
+        wapePct = (sumAbsErr / sumActual) * 100;
+        accuracyPct = Math.max(0, 100 - wapePct);
+      }
+    }
+
+    const futureDates = [];
+    const forecast = {};
+    for (let h = 0; h < horizonDays; h++) {
+      const fDate = shiftIsoClient(todayIso, h);
+      futureDates.push(fDate);
+      forecast[fDate] = model.predictAt(fDate, h + 1);
+    }
+
+    const ymPrefix = todayIso.slice(0, 7);
+    const year = Number(todayIso.slice(0, 4));
+    const month = Number(todayIso.slice(5, 7));
+    const lastDayOfMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const todayDayNum = Number(todayIso.slice(8, 10));
+
+    let mtdActual = 0;
+    let remainingEst = 0;
+    const mtdSeries = [];
+
+    for (let day = 1; day <= lastDayOfMonth; day++) {
+      const dIso = `${ymPrefix}-${String(day).padStart(2, '0')}`;
+      if (dIso < todayIso) {
+        const val = Math.max(0, seriesMap[dIso] || 0);
+        mtdActual += val;
+        mtdSeries.push({ date: dIso, dayLabel: String(day).padStart(2, '0'), isActual: true, dayVal: val });
+      } else {
+        const stepH = (day - todayDayNum) + 1;
+        const proj = model.predictAt(dIso, stepH).val;
+        const dayVal = (dIso === todayIso) ? Math.max(seriesMap[todayIso] || 0, proj) : proj;
+        remainingEst += dayVal;
+        mtdSeries.push({ date: dIso, dayLabel: String(day).padStart(2, '0'), isActual: false, dayVal });
+      }
+    }
+
+    return {
+      histDates: closedDates.slice(-30),
+      futureDates,
+      forecast,
+      mtdActual,
+      mtdEndEst: mtdActual + remainingEst,
+      mtdSeries,
+      wapePct,
+      accuracyPct
+    };
+  }
+
+  function resolveForecastSeriesSource(f, ordAgg, traffic, promoAgg) {
+    const fcCube = rawPayload.forecastDailyCube || [];
+    const hasSubFilters = Boolean(
+      f.uf || f.salesChannel || f.subChannel || f.acqChannel || f.device || f.step !== 'ALL' || f.category
+    );
+    const canUseFilteredDaily = hasSubFilters && rawPayload.granularity === 'DAY';
+
+    if (!canUseFilteredDaily && fcCube.length > 0) {
+      const gmvSeries = {};
+      const ordSeries = {};
+      const sessSeries = {};
+      const rebateSeries = {};
+      const isProc = orderViewMode === 'PROC';
+
+      for (let i = 0; i < fcCube.length; i++) {
+        const r = fcCube[i];
+        if (f.seller !== 'ALL' && r[FC_IDX.SELLER] !== f.seller) continue;
+        const d = r[FC_IDX.DATE];
+        const hasActCol = r.length > FC_IDX.PROC_GMV_ACT && r[FC_IDX.PROC_GMV_ACT] !== undefined;
+        const procGmvVal = hasActCol ? r[FC_IDX.PROC_GMV_ACT] : r[FC_IDX.PROC_GMV];
+        const procOrdVal = hasActCol ? r[FC_IDX.PROC_ORD_ACT] : r[FC_IDX.PROC_ORD];
+        gmvSeries[d] = (gmvSeries[d] || 0) + (isProc ? procGmvVal : r[FC_IDX.CAPT_GMV]);
+        ordSeries[d] = (ordSeries[d] || 0) + (isProc ? procOrdVal : r[FC_IDX.CAPT_ORD]);
+        sessSeries[d] = (sessSeries[d] || 0) + r[FC_IDX.SESSIONS];
+        rebateSeries[d] = (rebateSeries[d] || 0) + (r[FC_IDX.REBATE] || 0);
+      }
+
+      return {
+        gmvSeries, ordSeries, sessSeries, rebateSeries,
+        sourceLabel: hasSubFilters
+          ? 'Base fixa 90d diários (ignora subfiltros de UF/Canal em visão 6M/1A)'
+          : 'Base fixa 90d diários • Holt-Winters Amortecido • Efeito Quinzena BR'
+      };
+    }
+
+    const gmvSeries = {};
+    const ordSeries = {};
+    const rebateSeries = {};
+    const isProcFilt = orderViewMode === 'PROC';
+    getActiveOrdersCube().forEach(r => {
+      const macroCh = r[ORD_IDX.CHANNEL] || 'Outros';
+      const subCh = r[ORD_IDX.SUB_CHANNEL] || macroCh;
+      if (isProcFilt && f.step === 'ALL' && r[ORD_IDX.STEP] === 'Cancelado') return;
+      if (
+        (f.seller === 'ALL' || r[ORD_IDX.SELLER] === f.seller) &&
+        (f.step === 'ALL' || r[ORD_IDX.STEP] === f.step) &&
+        (!f.uf || r[ORD_IDX.UF] === f.uf) &&
+        (!f.salesChannel || macroCh === f.salesChannel) &&
+        (!f.subChannel || subCh === f.subChannel)
+      ) {
+        const d = r[ORD_IDX.BUCKET];
+        gmvSeries[d] = (gmvSeries[d] || 0) + r[ORD_IDX.GMV];
+        ordSeries[d] = (ordSeries[d] || 0) + r[ORD_IDX.ORDERS];
+      }
+    });
+    Object.entries(promoAgg.byDate || {}).forEach(([d, v]) => {
+      rebateSeries[d] = v.rebate || 0;
+    });
+
+    return {
+      gmvSeries,
+      ordSeries,
+      sessSeries: traffic.sessionsByDate,
+      rebateSeries,
+      sourceLabel: 'Base do recorte filtrado (visão diária) • Holt-Winters Amortecido'
+    };
+  }
+
+  function renderCbtTakeRateStrip(profitAgg) {
+    const trGrossEl = document.getElementById('cbtStripTrGross');
+    const trNetEl = document.getElementById('cbtStripTrNet');
+    const contribEl = document.getElementById('cbtStripContrib');
+    const fxEl = document.getElementById('cbtStripFx');
+    if (!trGrossEl || !trNetEl || !contribEl || !fxEl) return;
+
+    if (profitAgg && profitAgg.hasData && profitAgg.kpis.gmvBrl > 0) {
+      const pk = profitAgg.kpis;
+      const usdFmt = typeof fmtUSD === 'function' ? fmtUSD(pk.fxTotal) : `US$ ${fmtDec(pk.fxTotal, 2)}`;
+      trGrossEl.textContent = fmtPct(pk.trGross, 1);
+      trNetEl.textContent = fmtPct(pk.trNet, 1);
+      trNetEl.className = `${pk.trNet >= 0 ? 'text-emerald-700' : 'text-rose-600'} ml-1 tabular-nums`;
+      contribEl.textContent = fmtBRL(pk.contribBrl);
+      contribEl.className = `${pk.contribBrl >= 0 ? 'text-emerald-700' : 'text-rose-600'} ml-1 tabular-nums`;
+      fxEl.textContent = pk.fxTotal > 0
+        ? `${usdFmt} (R$ ${fmtDec(pk.fxRateWeighted, 2)})`
+        : 'BRL';
+    } else {
+      trGrossEl.textContent = '-';
+      trNetEl.textContent = '-';
+      contribEl.textContent = 'R$ 0,00';
+      fxEl.textContent = '-';
+    }
+  }
+
+  function renderCbtMetaStrip(ctx) {
+    const strip = document.getElementById('cbtMetaStrip');
+    if (!strip) return;
+    const { ymPrefix, metaMonthGmv, metaMtdGmv, mtdGmv, simMtdEndEst, metaTrLiqPct } = ctx;
+
+    if (!metaMonthGmv || metaMonthGmv <= 0) {
+      strip.classList.add('hidden');
+      return;
+    }
+    strip.classList.remove('hidden');
+
+    const mtdAttain = metaMtdGmv > 0 ? (mtdGmv / metaMtdGmv) * 100 : 0;
+    const estAttain = (simMtdEndEst / metaMonthGmv) * 100;
+    const gapMonth = simMtdEndEst - metaMonthGmv;
+    const mtdOfFull = (mtdGmv / metaMonthGmv) * 100;
+
+    document.getElementById('cbtMetaMonthLabel').textContent = `${ymPrefix} • Líq. Canc. D-1`;
+    document.getElementById('cbtMetaMonthVal').textContent = fmtBRL(metaMonthGmv);
+
+    const mtdEl = document.getElementById('cbtMetaMtdPct');
+    mtdEl.textContent = metaMtdGmv > 0 ? fmtPct(mtdAttain, 1) : '-';
+    mtdEl.className = `${mtdAttain >= 100 ? 'text-emerald-700' : (mtdAttain >= 85 ? 'text-amber-600' : 'text-rose-600')} ml-1 tabular-nums`;
+    document.getElementById('cbtMetaMtdRef').textContent = metaMtdGmv > 0 ? `(Meta MTD: ${fmtBRL(metaMtdGmv)})` : '';
+
+    const estEl = document.getElementById('cbtMetaEstPct');
+    estEl.textContent = fmtPct(estAttain, 1);
+    estEl.className = `${estAttain >= 100 ? 'text-emerald-700' : (estAttain >= 85 ? 'text-amber-600' : 'text-rose-600')} ml-1 tabular-nums`;
+    document.getElementById('cbtMetaGapVal').textContent =
+      `(Gap: ${gapMonth >= 0 ? '+' : ''}${fmtBRL(gapMonth)})`;
+
+    document.getElementById('cbtMetaTrNet').textContent =
+      metaTrLiqPct > 0 ? fmtPct(metaTrLiqPct, 1) : '-';
+
+    const bar = document.getElementById('cbtMetaProgressBar');
+    bar.style.width = `${Math.max(2, Math.min(100, mtdOfFull))}%`;
+    bar.className = `data-bar-fill h-2.5 rounded-full ${estAttain >= 100 ? 'bg-emerald-500' : (estAttain >= 85 ? 'bg-amber-500' : 'bg-rose-500')}`;
+    document.getElementById('cbtMetaProgressLabel').textContent = fmtPct(mtdOfFull, 1);
+  }
+
+  function renderCbtDiagnosticTab() {
+    if (!rawPayload) return;
+    const f = filterState;
+    const todayIso = rawPayload.todayDate || getTodaySaoPauloIso();
+
+    // 1. Agrega dados filtrados uma única vez
+    const traffic = aggregateTrafficSlice(rawPayload.trafficCube || [], rawPayload.prevTrafficCube || [], f);
+    const ordAgg = aggregateOrdersSlice(getActiveOrdersCube(), getActivePrevOrdersCube(), f);
+    const slaAgg = aggregateSlaSlice(rawPayload.slaCube || [], rawPayload.prevSlaCube || [], rawPayload.availableSellers || [], f);
+    const cancelAgg = aggregateCancelSlice(rawPayload.cancelCube || [], rawPayload.prevCancelCube || [], getActiveOrdersCube(), f);
+    const promoCtx = buildPromoLifecycleContext(rawPayload.promoAdhesion || [], rawPayload.promoCube || [], f);
+    const promoAgg = aggregatePromoSlice(
+      rawPayload.promoCube || [],
+      rawPayload.prevPromoCube || [],
+      getActiveOrdersCube(),
+      promoCtx.statusMap,
+      f
+    );
+    const profitAgg = (typeof aggregateProfitSlice === 'function')
+      ? aggregateProfitSlice(f, 'ACTIVE')
+      : null;
+
+    const ymPrefix = todayIso.slice(0, 7);
+    const yesterdayIso = shiftIsoClient(todayIso, -1);
+    const monthEndIso = `${ymPrefix}-${String(new Date(Date.UTC(Number(todayIso.slice(0, 4)), Number(todayIso.slice(5, 7)), 0)).getUTCDate()).padStart(2, '0')}`;
+
+    const canShowPmtCbt = (typeof isPmtFilterCompatible === 'function') ? isPmtFilterCompatible(f) : true;
+    const pmtMonth = (typeof aggregatePmtSlice === 'function' && canShowPmtCbt)
+      ? aggregatePmtSlice(f, { exactStartDate: `${ymPrefix}-01`, exactEndDate: monthEndIso, ignoreDateFilter: true, allowToday: true })
+      : null;
+    const pmtMtd = (typeof aggregatePmtSlice === 'function' && canShowPmtCbt && yesterdayIso >= `${ymPrefix}-01`)
+      ? aggregatePmtSlice(f, { exactStartDate: `${ymPrefix}-01`, exactEndDate: yesterdayIso, ignoreDateFilter: true, allowToday: true })
+      : null;
+    const pmtPeriod = (typeof aggregatePmtSlice === 'function' && canShowPmtCbt)
+      ? aggregatePmtSlice(f)
+      : null;
+    const actPeriodPmt = (pmtPeriod && pmtPeriod.hasData && typeof computeUnifiedActualsForPmt === 'function')
+      ? computeUnifiedActualsForPmt(f, pmtPeriod)
+      : null;
+    const pmtAllDaily = (typeof aggregatePmtSlice === 'function' && canShowPmtCbt)
+      ? aggregatePmtSlice(f, { exactStartDate: '2020-01-01', exactEndDate: monthEndIso, ignoreDateFilter: true, allowToday: true })
+      : null;
+
+    const captSummary = sumFilteredOrders(rawPayload.ordersCube || [], f);
+    const procSummary = sumFilteredOrders(rawPayload.ordersProcCube || [], f);
+    const approvalPct = captSummary.orders > 0 ? (procSummary.orders / captSummary.orders) * 100 : 0;
+
+    // 2. Multiplicadores do Simulador What-If
+    const multTraffic = 1 + (cbtSimAdj.traffic / 100);
+    const multConv = 1 + (cbtSimAdj.conv / 100);
+    const multTicket = 1 + (cbtSimAdj.ticket / 100);
+    const multOrders = multTraffic * multConv;
+    const multGmv = multTraffic * multConv * multTicket;
+
+    // 3. Resolve fonte diária e roda Forecast 2.0 (GMV, Pedidos, Sessões e Rebate)
+    const src = resolveForecastSeriesSource(f, ordAgg, traffic, promoAgg);
+    const fGmv = buildDailyForecastModel(src.gmvSeries, todayIso, 14);
+    const fOrd = buildDailyForecastModel(src.ordSeries, todayIso, 14);
+    const fSess = buildDailyForecastModel(src.sessSeries, todayIso, 14);
+    const fRebate = buildDailyForecastModel(src.rebateSeries, todayIso, 14);
+
+    let sum14Gmv = 0, sum14GmvLow = 0, sum14GmvHigh = 0;
+    let sum14Orders = 0, sum14Sessions = 0, sum14Rebate = 0;
+
+    fGmv.futureDates.forEach(d => {
+      sum14Gmv += (fGmv.forecast[d]?.val || 0) * multGmv;
+      sum14GmvLow += (fGmv.forecast[d]?.low || 0) * multGmv;
+      sum14GmvHigh += (fGmv.forecast[d]?.high || 0) * multGmv;
+      sum14Orders += (fOrd.forecast[d]?.val || 0) * multOrders;
+      sum14Sessions += (fSess.forecast[d]?.val || 0) * multTraffic;
+      sum14Rebate += (fRebate.forecast[d]?.val || 0) * multGmv;
+    });
+
+    const simMtdEndEst = fGmv.mtdActual + Math.max(0, fGmv.mtdEndEst - fGmv.mtdActual) * multGmv;
+    const simRebateMtdEnd = fRebate.mtdActual + Math.max(0, fRebate.mtdEndEst - fRebate.mtdActual) * multGmv;
+
+    // 4. Oportunidade Perdida por Ruptura (R$ estimado)
+    const baseConvRate = traffic.totalSessions > 0 ? (ordAgg.kpis.subOrders / traffic.totalSessions) : 0.015;
+    const baseTicket = ordAgg.kpis.subOrders > 0 ? (ordAgg.kpis.gmv / ordAgg.kpis.subOrders) : 120;
+    const filteredRuptures = (rawPayload.ruptureAlerts || []).filter(a =>
+      (f.seller === 'ALL' || a.seller_id === f.seller) && (!f.category || a.category_name === f.category)
+    );
+    const ruptureSessions = filteredRuptures.reduce((acc, a) => acc + (a.sessions_period || 0), 0);
+    const lostRuptureGmv = ruptureSessions * baseConvRate * baseTicket;
+
+    // 5. Atualiza KPIs de Topo, Faixa PMT e Faixa de Rentabilidade Magalu
+    const metaMonthGmv = pmtMonth ? pmtMonth.kpis.gmv : 0;
+    const metaMtdGmv = pmtMtd ? pmtMtd.kpis.gmv : 0;
+    animateMetric('cbtKpiMtdForecast', simMtdEndEst, fmtBRL);
+    if (typeof renderTargetBadge === 'function') {
+      renderTargetBadge('cbtKpiMtdForecast', simMtdEndEst, metaMonthGmv, { label: 'Meta Mês' });
+    }
+    document.getElementById('cbtKpiMtdSub').textContent =
+      `MTD: ${fmtBRL(fGmv.mtdActual)} + Rest.: ${fmtBRL(Math.max(0, simMtdEndEst - fGmv.mtdActual))}`;
+
+    renderCbtMetaStrip({
+      ymPrefix,
+      metaMonthGmv,
+      metaMtdGmv,
+      mtdGmv: fGmv.mtdActual,
+      simMtdEndEst,
+      metaTrLiqPct: pmtMonth ? pmtMonth.kpis.trLiqPct : 0
+    });
+
+    animateMetric('cbtKpiNext14Gmv', sum14Gmv, fmtBRL);
+    document.getElementById('cbtKpiNext14GmvSub').textContent =
+      `Banda: ${fmtBRL(sum14GmvLow)} – ${fmtBRL(sum14GmvHigh)}`;
+
+    animateMetric('cbtKpiNext14Orders', sum14Orders, fmtInt);
+    const projConv = sum14Sessions > 0 ? (sum14Orders / sum14Sessions) * 100 : 0;
+    document.getElementById('cbtKpiNext14OrdersSub').textContent =
+      `${fmtInt(sum14Sessions)} sessões est. • Conv. ${fmtPct(projConv, 2)}`;
+
+    animateMetric('cbtKpiLostRupture', lostRuptureGmv, fmtBRL);
+    document.getElementById('cbtKpiLostRuptureSub').textContent =
+      `${fmtInt(filteredRuptures.length)} SKUs críticos • ${fmtInt(ruptureSessions)} visitas`;
+
+    const riskPipeline = slaAgg.kpis.overdueOpen + slaAgg.kpis.due48h;
+    animateMetric('cbtKpiSlaRisk', riskPipeline, fmtInt);
+    document.getElementById('cbtKpiSlaRiskSub').textContent =
+      `${fmtInt(slaAgg.kpis.overdueOpen)} atrasados • ${fmtInt(slaAgg.kpis.due48h)} vencem 48h`;
+
+    const otdPct = slaAgg.kpis.delivered > 0 ? (slaAgg.kpis.onTime / slaAgg.kpis.delivered) * 100 : 0;
+    const cancelPct = ordAgg.kpis.totalAll > 0 ? (ordAgg.kpis.canceledAll / ordAgg.kpis.totalAll) * 100 : 0;
+    animateMetric('cbtKpiSectorHealth', otdPct, v => fmtPct(v, 1));
+    document.getElementById('cbtKpiSectorHealthSub').textContent =
+      `OTD: ${fmtPct(otdPct, 0)} • Aprov.: ${fmtPct(approvalPct, 0)} • Canc.: ${fmtPct(cancelPct, 1)}`;
+
+    renderCbtTakeRateStrip(profitAgg);
+
+    const isSimulated = cbtSimAdj.traffic !== 0 || cbtSimAdj.conv !== 0 || cbtSimAdj.ticket !== 0;
+    syncWhatIfToggleLabel_();
+    document.getElementById('cbtSimImpactBadge').textContent = isSimulated
+      ? `Simulação ativa: GMV 14d ajustado em ${multGmv >= 1 ? '+' : ''}${fmtPct((multGmv - 1) * 100, 1)} (${fmtBRL(sum14Gmv)}) • Fech. Mês: ${fmtBRL(simMtdEndEst)}.`
+      : 'Cenário Base ativo (Holt-Winters amortecido + sazonalidade semanal/quinzenal).';
+
+    // 6. Renderiza Gráfico Principal, Waterfall, Matriz e Predições Operacionais
+    renderCbtForecastChart({
+      fGmv, fOrd, fSess, fRebate, src, todayIso,
+      multGmv, multOrders, multTraffic, pmtMonth, pmtAllDaily
+    });
+    renderCbtBridgeChart(traffic, ordAgg);
+
+    const matrixRes = renderCbtDiagnosticMatrixAndAlerts(f, lostRuptureGmv, filteredRuptures.length, profitAgg, pmtPeriod, actPeriodPmt);
+    const rebatePred = renderCbtRebatePredictionCard({
+      fRebate, simRebateMtdEnd, sum14Rebate, simMtdEndEst, promoAgg, promoCtx, todayIso, pmtMonth
+    });
+    const cancelPred = renderCbtCancelPredictionCard({
+      slaAgg, cancelAgg, ordAgg, baseTicket, sellerRows: matrixRes.rows
+    });
+
+    // 7. Calcula métricas consolidadas MTD (dias fechados do mês atual) para o Briefing Matinal
+    const mtdRangeLabel = yesterdayIso >= `${ymPrefix}-01`
+      ? `${ymPrefix}-01 a ${yesterdayIso}`
+      : todayIso;
+
+    let mtdCaptOrd = 0, mtdProcOrd = 0, mtdCommBrl = 0;
+    const fcCube = rawPayload.forecastDailyCube || [];
+    for (let i = 0; i < fcCube.length; i++) {
+      const r = fcCube[i];
+      const d = r[FC_IDX.DATE];
+      if (d >= `${ymPrefix}-01` && d < todayIso && (f.seller === 'ALL' || r[FC_IDX.SELLER] === f.seller)) {
+        mtdProcOrd += r[FC_IDX.PROC_ORD] || 0;
+        mtdCaptOrd += r[FC_IDX.CAPT_ORD] || 0;
+        mtdCommBrl += r[FC_IDX.COMM_BRL] || 0;
+      }
+    }
+
+    const mtdGmv = fGmv.mtdActual;
+    const mtdOrders = fOrd.mtdActual;
+    const mtdSessions = fSess.mtdActual;
+    const mtdConvPct = mtdSessions > 0 ? (mtdOrders / mtdSessions) * 100 : 0;
+    const mtdTicket = mtdOrders > 0 ? (mtdGmv / mtdOrders) : 0;
+    const mtdApprovalPct = mtdCaptOrd > 0 ? (mtdProcOrd / mtdCaptOrd) * 100 : approvalPct;
+    const mtdContribBrl = mtdCommBrl - rebatePred.mtdActual;
+    const mtdTrGross = mtdGmv > 0 ? (mtdCommBrl / mtdGmv) * 100 : 0;
+    const mtdTrNet = mtdGmv > 0 ? (mtdContribBrl / mtdGmv) * 100 : 0;
+
+    lastCbtBriefingSnapshot = {
+      todayIso,
+      mtdRangeLabel,
+      scopeLabel: f.seller === 'ALL' ? `Setor Cross Border (${(rawPayload.availableSellers || []).length} lojas)` : `Seller: ${f.seller}`,
+      regimeLabel: orderViewMode === 'PROC' ? 'Processados (Aprovados)' : 'Captados (Checkout)',
+      periodLabel: `${rawPayload.startDate} a ${rawPayload.endDate}`,
+      mtdGmv,
+      mtdOrders,
+      mtdSessions,
+      mtdConvPct,
+      mtdTicket,
+      mtdApprovalPct,
+      mtdCommBrl,
+      mtdContribBrl,
+      mtdTrGross,
+      mtdTrNet,
+      mtdEndEst: simMtdEndEst,
+      metaMtdGmv,
+      metaMonthGmv,
+      metaMonthRebate: pmtMonth ? pmtMonth.kpis.rebate : 0,
+      metaTrLiqPct: pmtMonth ? pmtMonth.kpis.trLiqPct : 0,
+      next14Gmv: sum14Gmv,
+      next14Orders: sum14Orders,
+      gmvAccPct: fGmv.accuracyPct,
+      otdPct,
+      cancelPct,
+      lostRuptureGmv,
+      ruptureCount: filteredRuptures.length,
+      rebatePred,
+      cancelPred,
+      alerts: matrixRes.alerts
+    };
+  }
+
+  function renderCbtRebatePredictionCard(ctx) {
+    const { fRebate, simRebateMtdEnd, sum14Rebate, simMtdEndEst, promoAgg, promoCtx, todayIso } = ctx;
+
+    const magaluCovPct = promoAgg.kpis.totalDiscount > 0
+      ? (promoAgg.kpis.totalRebate / promoAgg.kpis.totalDiscount) * 100
+      : 0;
+    const rebateShareGmv = simMtdEndEst > 0 ? (simRebateMtdEnd / simMtdEndEst) * 100 : 0;
+
+    const ymPrefix = todayIso.slice(0, 7);
+    const year = Number(todayIso.slice(0, 4));
+    const month = Number(todayIso.slice(5, 7));
+    const monthEndIso = `${ymPrefix}-${String(new Date(Date.UTC(year, month, 0)).getUTCDate()).padStart(2, '0')}`;
+
+    const activeCamps = (promoCtx.adhListAll || []).filter(a => a.statusKey === 'ACTIVE');
+    const expiringThisMonth = activeCamps
+      .filter(a => a.end_date && a.end_date >= todayIso && a.end_date <= monthEndIso)
+      .sort((a, b) => a.end_date.localeCompare(b.end_date));
+
+    animateMetric('cbtPredRebateMtdEnd', simRebateMtdEnd, fmtBRL);
+    const metaReb = ctx.pmtMonth ? ctx.pmtMonth.kpis.rebate : 0;
+    const rebPctMeta = metaReb > 0 ? (simRebateMtdEnd / metaReb) * 100 : 0;
+    document.getElementById('cbtPredRebateMtdSub').textContent = metaReb > 0
+      ? `MTD: ${fmtBRL(fRebate.mtdActual)} • Orç.: ${fmtBRL(metaReb)} (${fmtPct(rebPctMeta, 0)})`
+      : `MTD: ${fmtBRL(fRebate.mtdActual)}`;
+
+    animateMetric('cbtPredRebate14d', sum14Rebate, fmtBRL);
+    document.getElementById('cbtPredRebateShare').textContent = `${fmtPct(rebateShareGmv, 2)} do GMV est.`;
+
+    animateMetric('cbtPredRebateCov', magaluCovPct, v => fmtPct(v, 1));
+    document.getElementById('cbtPredRebateCampCnt').textContent =
+      `${fmtInt(activeCamps.length)} ativas • ${fmtInt(expiringThisMonth.length)} vencem no mês`;
+
+    const expHint = document.getElementById('cbtPredRebateExpHint');
+    expHint.textContent = expiringThisMonth.length > 0
+      ? `${expiringThisMonth.length} encerram até ${fmtShortBrDate(monthEndIso)}`
+      : 'Nenhuma vence antes do fim do mês';
+
+    const listEl = document.getElementById('cbtPredRebateExpiringList');
+    const previewList = (expiringThisMonth.length > 0 ? expiringThisMonth : activeCamps)
+      .slice()
+      .sort((a, b) => String(a.end_date || '9999').localeCompare(String(b.end_date || '9999')))
+      .slice(0, 3);
+
+    if (!previewList.length) {
+      listEl.innerHTML = '<p class="text-xs text-slate-400">Nenhuma campanha ativa encontrada no recorte.</p>';
+    } else {
+      listEl.innerHTML = previewList.map(c => {
+        const endBr = c.end_date ? fmtShortBrDate(c.end_date) : 'Sem fim';
+        const isSoon = c.end_date && c.end_date <= monthEndIso;
+        const badgeCls = isSoon
+          ? 'bg-amber-50 text-amber-700 border-amber-200'
+          : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+        return `
+          <div onclick="toggleFilter('promoCampaign', '${escJs(c.campaign_name)}'); switchTab('promo');"
+               class="cursor-pointer flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-emerald-50/70 border border-slate-100 transition text-xs">
+            <div class="min-w-0">
+              <p class="font-semibold text-slate-800 truncate" title="${escHtml(c.campaign_name)}">${escHtml(c.campaign_name)}</p>
+              <p class="text-[10px] text-slate-400">${escHtml(c.promo_type)} • ${fmtInt(c.skus_count)} SKUs</p>
+            </div>
+            <span class="px-2 py-0.5 rounded-md text-[10px] font-bold border whitespace-nowrap ${badgeCls}">
+              Fim: ${endBr}
+            </span>
+          </div>
+        `;
+      }).join('');
+    }
+
+    return {
+      mtdActual: fRebate.mtdActual,
+      mtdEndEst: simRebateMtdEnd,
+      next14: sum14Rebate,
+      magaluCovPct,
+      activeCount: activeCamps.length,
+      expiringCount: expiringThisMonth.length
+    };
+  }
+
+  function renderCbtCancelPredictionCard(ctx) {
+    const { slaAgg, cancelAgg, ordAgg, baseTicket, sellerRows } = ctx;
+
+    const overdueOpen = slaAgg.kpis.overdueOpen || 0;
+    const due48h = slaAgg.kpis.due48h || 0;
+    const lateDelivered = Math.max(0, (slaAgg.kpis.delivered || 0) - (slaAgg.kpis.onTime || 0));
+    const transitCancels = cancelAgg.kpis.transitTickets || 0;
+
+    // Taxa empírica: quantos pedidos atrasados historicamente viraram ticket de reembolso em trânsito
+    const denomLate = lateDelivered + overdueOpen;
+    const rawProbOverdue = denomLate >= 10
+      ? (transitCancels / denomLate)
+      : (ordAgg.kpis.totalAll > 0 ? Math.min(0.45, (ordAgg.kpis.canceledAll / ordAgg.kpis.totalAll) * 3.5) : 0.25);
+
+    const probOverdue = Math.max(0.12, Math.min(0.65, rawProbOverdue || 0.25));
+    const probDue48 = probOverdue * 0.45;
+
+    const avgCancelTicket = cancelAgg.kpis.totalTickets > 0 && cancelAgg.kpis.totalGmvEst > 0
+      ? (cancelAgg.kpis.totalGmvEst / cancelAgg.kpis.totalTickets)
+      : baseTicket;
+
+    const estTickets = Math.round(overdueOpen * probOverdue + due48h * probDue48);
+    const estGmvRisk = estTickets * avgCancelTicket;
+
+    animateMetric('cbtPredCancelTickets', estTickets, fmtInt);
+    document.getElementById('cbtPredCancelProbSub').textContent =
+      `Conv. atraso→reemb.: ${fmtPct(probOverdue * 100, 0)}`;
+
+    animateMetric('cbtPredCancelGmv', estGmvRisk, fmtBRL);
+    document.getElementById('cbtPredCancelGmvSub').textContent =
+      `Ticket médio est.: ${fmtBRL(avgCancelTicket)}`;
+
+    animateMetric('cbtPredCancelPipeline', overdueOpen + due48h, fmtInt);
+    document.getElementById('cbtPredCancelPipeSub').textContent =
+      `${fmtInt(overdueOpen)} atras. • ${fmtInt(due48h)} em 48h`;
+
+    const rankedSellers = (sellerRows || [])
+      .map(s => {
+        const sTicket = s.ticket > 0 ? s.ticket : avgCancelTicket;
+        const sEstTickets = Math.round((s.overdue || 0) * probOverdue + (s.due48 || 0) * probDue48);
+        return {
+          id: s.id,
+          overdue: s.overdue || 0,
+          due48: s.due48 || 0,
+          estTickets: sEstTickets,
+          estGmv: sEstTickets * sTicket
+        };
+      })
+      .filter(s => (s.overdue + s.due48) > 0)
+      .sort((a, b) => b.estGmv - a.estGmv)
+      .slice(0, 4);
+
+    const listEl = document.getElementById('cbtPredCancelSellersList');
+    if (!rankedSellers.length) {
+      listEl.innerHTML = '<p class="text-xs text-emerald-600 font-medium">Nenhum seller com pedidos atrasados ou vencendo em 48h.</p>';
+    } else {
+      listEl.innerHTML = rankedSellers.map(s => `
+        <div onclick="toggleFilter('seller', '${escJs(s.id)}')"
+             class="cursor-pointer flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-rose-50/70 border border-slate-100 transition text-xs">
+          <div class="min-w-0">
+            <span class="font-bold text-slate-800">${escHtml(s.id)}</span>
+            <span class="text-[11px] text-slate-500 ml-1.5">${fmtInt(s.overdue)} atras. • ${fmtInt(s.due48)} em 48h</span>
+          </div>
+          <div class="text-right whitespace-nowrap">
+            <span class="font-bold text-rose-600">~${fmtInt(s.estTickets)} reemb.</span>
+            <span class="text-[11px] text-slate-500 ml-1">(${fmtBRL(s.estGmv)})</span>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    return {
+      estTickets,
+      estGmvRisk,
+      overdueOpen,
+      due48h,
+      probOverduePct: probOverdue * 100
+    };
+  }
+
+  function renderCbtForecastChart(ctx) {
+    const { fGmv, fOrd, fSess, fRebate, src, todayIso, multGmv, multOrders, multTraffic, pmtMonth, pmtAllDaily } = ctx;
+
+    const modelMap = {
+      gmv:      { model: fGmv,    series: src.gmvSeries,    mult: multGmv,     label: 'GMV (R$)',          color: '#2563eb', pmtKey: 'gmv' },
+      orders:   { model: fOrd,    series: src.ordSeries,    mult: multOrders,  label: 'Subpedidos',        color: '#4f46e5', pmtKey: 'orders' },
+      sessions: { model: fSess,   series: src.sessSeries,   mult: multTraffic, label: 'Sessões (Visitas)', color: '#0284c7', pmtKey: 'sessions' },
+      rebate:   { model: fRebate, series: src.rebateSeries, mult: multGmv,     label: 'Rebate Magalu (R$)', color: '#059669', pmtKey: 'rebate' }
+    };
+    const cfg = modelMap[cbtForecastMetric] || modelMap.gmv;
+    const m = cfg.model;
+
+    const accBadge = document.getElementById('cbtForecastAccuracyBadge');
+    if (accBadge) {
+      if (m.accuracyPct !== null && m.wapePct !== null) {
+        accBadge.textContent = `Acurácia 14d: ${fmtPct(m.accuracyPct, 1)} (WAPE ${fmtPct(m.wapePct, 1)})`;
+        accBadge.className = m.accuracyPct >= 85
+          ? 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums'
+          : (m.accuracyPct >= 75
+              ? 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 tabular-nums'
+              : 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 tabular-nums');
+      } else {
+        accBadge.className = 'hidden';
+      }
+    }
+
+    document.getElementById('cbtForecastChartHint').textContent = src.sourceLabel;
+
+    if (!m.futureDates.length) return;
+
+    if (cbtForecastView === 'pacing' && m.mtdSeries.length > 0) {
+      document.getElementById('cbtForecastChartTitle').textContent =
+        `Pacing Acumulado do Mês (${todayIso.slice(0, 7)}) — ${cfg.label}`;
+
+      const labels = m.mtdSeries.map(item => `Dia ${item.dayLabel}`);
+      const actualCum = [];
+      const projCum = [];
+      let running = 0;
+      let lastActualIdx = -1;
+
+      m.mtdSeries.forEach((item, idx) => {
+        if (item.isActual) {
+          running += item.dayVal;
+          actualCum.push(Number(running.toFixed(2)));
+          projCum.push(null);
+          lastActualIdx = idx;
+        } else {
+          running += item.dayVal * cfg.mult;
+          actualCum.push(null);
+          projCum.push(Number(running.toFixed(2)));
+        }
+      });
+
+      if (lastActualIdx >= 0 && lastActualIdx < projCum.length) {
+        projCum[lastActualIdx] = actualCum[lastActualIdx];
+      }
+
+      const pmtByDate = pmtMonth?.byDate || {};
+      const targetCum = [];
+      let runTarget = 0;
+      let hasTargetLine = false;
+      m.mtdSeries.forEach(item => {
+        const tv = pmtByDate[item.date]?.[cfg.pmtKey] || 0;
+        if (tv > 0) hasTargetLine = true;
+        runTarget += tv;
+        targetCum.push(Number(runTarget.toFixed(2)));
+      });
+
+      const pacingDatasets = [
+        {
+          label: `${cfg.label} Acumulado (MTD)`,
+          data: actualCum,
+          borderColor: cfg.color,
+          backgroundColor: hexToRgba(cfg.color, 0.12),
+          borderWidth: 2.5,
+          pointRadius: 2.5,
+          fill: true,
+          tension: 0.2
+        },
+        {
+          label: `${cfg.label} Projetado até Fim do Mês`,
+          data: projCum,
+          borderColor: '#10b981',
+          backgroundColor: 'rgba(16, 185, 129, 0.10)',
+          borderDash: [6, 4],
+          borderWidth: 2.5,
+          pointRadius: 2.5,
+          fill: true,
+          tension: 0.2
+        }
+      ];
+      if (hasTargetLine) {
+        pacingDatasets.push({
+          label: `Meta Acumulada PMT (${cfg.label})`,
+          data: targetCum,
+          borderColor: '#f59e0b',
+          backgroundColor: 'transparent',
+          borderDash: [4, 4],
+          borderWidth: 2.2,
+          pointRadius: 1.5,
+          fill: false,
+          tension: 0.15
+        });
+      }
+
+      syncChart('cbtForecast', 'cbtForecastChart', {
+        type: 'line',
+        data: {
+          labels,
+          datasets: pacingDatasets
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { filter: item => !item.text.includes('Banda') } }
+          }
+        }
+      });
+      return;
+    }
+
+    document.getElementById('cbtForecastChartTitle').textContent =
+      `Histórico + Projeção Diária (Próx. 14 Dias) — ${cfg.label}`;
+
+    const histClosed = m.histDates.filter(d => d < todayIso);
+    const labels = [...histClosed, ...m.futureDates];
+
+    const actualData = labels.map(d =>
+      d < todayIso ? Number((cfg.series[d] || 0).toFixed(2)) : null
+    );
+
+    const anchorIdx = histClosed.length - 1;
+    const projData = labels.map((d, idx) => {
+      if (idx === anchorIdx) return actualData[anchorIdx];
+      if (d >= todayIso && m.forecast[d]) return Number((m.forecast[d].val * cfg.mult).toFixed(2));
+      return null;
+    });
+
+    const highBand = labels.map((d, idx) => {
+      if (idx === anchorIdx) return actualData[anchorIdx];
+      if (d >= todayIso && m.forecast[d]) return Number((m.forecast[d].high * cfg.mult).toFixed(2));
+      return null;
+    });
+
+    const lowBand = labels.map((d, idx) => {
+      if (idx === anchorIdx) return actualData[anchorIdx];
+      if (d >= todayIso && m.forecast[d]) return Number((m.forecast[d].low * cfg.mult).toFixed(2));
+      return null;
+    });
+
+    const allPmtDates = pmtAllDaily?.byDate || {};
+    const dailyTargetData = labels.map(d => {
+      const tv = allPmtDates[d]?.[cfg.pmtKey];
+      return (tv !== undefined && tv > 0) ? Number(tv.toFixed(2)) : null;
+    });
+    const hasDailyTarget = dailyTargetData.some(v => v !== null && v > 0);
+
+    const dailyDatasets = [
+      {
+        label: `${cfg.label} Realizado`,
+        data: actualData,
+        borderColor: cfg.color,
+        backgroundColor: hexToRgba(cfg.color, 0.10),
+        borderWidth: 2.5,
+        pointRadius: 2.5,
+        fill: true,
+        tension: 0.25
+      },
+      {
+        label: `${cfg.label} Projetado (14d)`,
+        data: projData,
+        borderColor: '#10b981',
+        backgroundColor: '#10b981',
+        borderDash: [6, 4],
+        borderWidth: 2.5,
+        pointRadius: 3,
+        tension: 0.25
+      },
+      {
+        label: 'Banda Superior (+1σ)',
+        data: highBand,
+        borderColor: 'transparent',
+        backgroundColor: 'rgba(16, 185, 129, 0.14)',
+        pointRadius: 0,
+        fill: '+1',
+        tension: 0.25
+      },
+      {
+        label: 'Banda Inferior (-1σ)',
+        data: lowBand,
+        borderColor: 'transparent',
+        backgroundColor: 'transparent',
+        pointRadius: 0,
+        fill: false,
+        tension: 0.25
+      }
+    ];
+    if (hasDailyTarget) {
+      dailyDatasets.push({
+        label: 'Meta Diária PMT',
+        data: dailyTargetData,
+        borderColor: '#f59e0b',
+        backgroundColor: 'transparent',
+        borderDash: [4, 4],
+        borderWidth: 2,
+        pointRadius: 1.5,
+        fill: false,
+        tension: 0.2
+      });
+    }
+
+    syncChart('cbtForecast', 'cbtForecastChart', {
+      type: 'line',
+      data: {
+        labels,
+        datasets: dailyDatasets
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { labels: { filter: item => !item.text.includes('Banda') } }
+        }
+      }
+    });
+  }
+
+  function renderCbtBridgeChart(traffic, ordAgg) {
+    const summaryEl = document.getElementById('cbtBridgeSummary');
+    const g1 = ordAgg.kpis.gmv;
+    const g0 = ordAgg.prevKpis.prevGmv;
+    const s1 = traffic.totalSessions;
+    const s0 = traffic.prevSessions;
+    const o1 = ordAgg.kpis.subOrders;
+    const o0 = ordAgg.prevKpis.prevOrders;
+
+    if (filterState.date || !rawPayload.prevAvailable || g0 <= 0 || g1 <= 0 || s0 <= 0 || s1 <= 0 || o0 <= 0 || o1 <= 0) {
+      if (charts.cbtBridge) {
+        charts.cbtBridge.destroy();
+        delete charts.cbtBridge;
+      }
+      summaryEl.textContent = filterState.date
+        ? 'Remova o filtro de dia único para visualizar a decomposição vs. período anterior.'
+        : 'Base comparativa anterior indisponível para este recorte (tente 7D, 15D, 30D ou 90D).';
+      return;
+    }
+
+    const c1 = o1 / s1, c0 = o0 / s0;
+    const t1 = g1 / o1, t0 = g0 / o0;
+
+    const logMean = Math.abs(g1 - g0) < 0.01 ? g1 : (g1 - g0) / Math.log(g1 / g0);
+    const effSessions = logMean * Math.log(s1 / s0);
+    const effConv = logMean * Math.log(c1 / c0);
+    const effTicket = logMean * Math.log(t1 / t0);
+
+    const p1 = g0 + effSessions;
+    const p2 = p1 + effConv;
+
+    const barColors = [
+      '#64748b',
+      effSessions >= 0 ? '#10b981' : '#ef4444',
+      effConv >= 0 ? '#10b981' : '#ef4444',
+      effTicket >= 0 ? '#10b981' : '#ef4444',
+      '#2563eb'
+    ];
+
+    syncChart('cbtBridge', 'cbtBridgeChart', {
+      type: 'bar',
+      data: {
+        labels: ['Per. Ant.', 'Tráfego', 'Conversão', 'Ticket', 'Per. Atual'],
+        datasets: [{
+          label: 'Impacto no GMV (R$)',
+          data: [
+            [0, g0],
+            [Math.min(g0, p1), Math.max(g0, p1)],
+            [Math.min(p1, p2), Math.max(p1, p2)],
+            [Math.min(p2, g1), Math.max(p2, g1)],
+            [0, g1]
+          ],
+          backgroundColor: barColors,
+          borderRadius: 4
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                const diffs = [g0, effSessions, effConv, effTicket, g1];
+                const v = diffs[ctx.dataIndex];
+                const prefix = (ctx.dataIndex >= 1 && ctx.dataIndex <= 3 && v > 0) ? '+' : '';
+                return ` ${prefix}${fmtBRL(v)}`;
+              }
+            }
+          }
+        }
+      }
+    });
+
+    const drivers = [
+      { name: 'Tráfego', val: effSessions },
+      { name: 'Conversão', val: effConv },
+      { name: 'Ticket Médio', val: effTicket }
+    ].sort((a, b) => Math.abs(b.val) - Math.abs(a.val));
+
+    const top = drivers[0];
+    summaryEl.innerHTML = `Principal alavanca: <strong>${top.name}</strong> (${top.val >= 0 ? '+' : ''}${fmtBRL(top.val)}). Variação total: <strong>${g1 - g0 >= 0 ? '+' : ''}${fmtBRL(g1 - g0)}</strong>.`;
+  }
+
+  function renderCbtDiagnosticMatrixAndAlerts(f, lostRuptureGmv, ruptureCount, profitAgg, pmtPeriod, actPeriodPmt) {
+    const sellers = rawPayload.availableSellers || [];
+    const query = (document.getElementById('cbtSellerSearch')?.value || '').trim().toLowerCase();
+    const map = {};
+
+    sellers.forEach(s => {
+      map[s.id] = {
+        id: s.id, sessions: 0, captOrders: 0, procOrders: 0,
+        orders: 0, gmv: 0, net: 0, canceledAll: 0, totalAll: 0,
+        activeSkus: 0, inStockSkus: 0, scoreSum: 0, scoreWeight: 0,
+        deliv: 0, onTime: 0, dispSum: 0, dispCnt: 0, overdue: 0, due48: 0,
+        promoGmv: 0, sellerCost: 0
+      };
+    });
+
+    (rawPayload.trafficCube || []).forEach(r => {
+      if ((!f.date || r[TRF_IDX.BUCKET] === f.date) && map[r[TRF_IDX.SELLER]]) {
+        map[r[TRF_IDX.SELLER]].sessions += r[TRF_IDX.SESSIONS];
+      }
+    });
+
+    (rawPayload.ordersCube || []).forEach(r => {
+      if ((!f.date || r[ORD_IDX.BUCKET] === f.date) && (!f.uf || r[ORD_IDX.UF] === f.uf) && map[r[ORD_IDX.SELLER]]) {
+        map[r[ORD_IDX.SELLER]].captOrders += r[ORD_IDX.ORDERS];
+      }
+    });
+
+    (rawPayload.ordersProcCube || []).forEach(r => {
+      if ((!f.date || r[ORD_IDX.BUCKET] === f.date) && (!f.uf || r[ORD_IDX.UF] === f.uf) && map[r[ORD_IDX.SELLER]]) {
+        map[r[ORD_IDX.SELLER]].procOrders += r[ORD_IDX.ORDERS];
+      }
+    });
+
+    getActiveOrdersCube().forEach(r => {
+      const st = map[r[ORD_IDX.SELLER]];
+      if (!st) return;
+      const macroCh = r[ORD_IDX.CHANNEL] || 'Outros';
+      const subCh = r[ORD_IDX.SUB_CHANNEL] || macroCh;
+      if (
+        (!f.date || r[ORD_IDX.BUCKET] === f.date) &&
+        (!f.uf || r[ORD_IDX.UF] === f.uf) &&
+        (!f.salesChannel || macroCh === f.salesChannel) &&
+        (!f.subChannel || subCh === f.subChannel)
+      ) {
+        st.totalAll += r[ORD_IDX.ORDERS];
+        if (r[ORD_IDX.STEP] === 'Cancelado') st.canceledAll += r[ORD_IDX.ORDERS];
+        if (f.step === 'ALL' || r[ORD_IDX.STEP] === f.step) {
+          st.orders += r[ORD_IDX.ORDERS];
+          st.gmv += r[ORD_IDX.GMV];
+          st.net += r[ORD_IDX.NET];
+        }
+      }
+    });
+
+    (rawPayload.catalogCategories || []).forEach(c => {
+      const st = map[c.seller_id];
+      if (!st || (f.category && c.category_name !== f.category)) return;
+      st.activeSkus += c.active_skus || 0;
+      st.inStockSkus += c.in_stock_skus || 0;
+      if (c.avg_review_score) {
+        const w = c.active_skus || 1;
+        st.scoreSum += c.avg_review_score * w;
+        st.scoreWeight += w;
+      }
+    });
+
+    (rawPayload.slaCube || []).forEach(r => {
+      const st = map[r[SLA_IDX.SELLER]];
+      if (!st) return;
+      if ((!f.date || r[SLA_IDX.BUCKET] === f.date) && (!f.uf || r[SLA_IDX.UF] === f.uf)) {
+        st.deliv += r[SLA_IDX.DELIV];
+        st.onTime += r[SLA_IDX.ON_TIME];
+        st.dispSum += r[SLA_IDX.DISP_SUM];
+        st.dispCnt += r[SLA_IDX.DISP];
+        st.overdue += r[SLA_IDX.OVERDUE];
+        st.due48 += r[SLA_IDX.DUE48];
+      }
+    });
+
+    (rawPayload.promoCube || []).forEach(r => {
+      const st = map[r[PROMO_IDX.SELLER]];
+      if (!st || r[PROMO_IDX.ORDER_STATUS] !== 'Ativo') return;
+      if ((!f.date || r[PROMO_IDX.BUCKET] === f.date) && (!f.uf || r[PROMO_IDX.UF] === f.uf)) {
+        st.promoGmv += r[PROMO_IDX.GMV];
+        st.sellerCost += r[PROMO_IDX.SELLER_COST];
+      }
+    });
+
+    const profBySeller = {};
+    if (profitAgg && profitAgg.sellerRows) {
+      profitAgg.sellerRows.forEach(p => { profBySeller[p.id] = p; });
+    }
+    const pmtBySeller = (pmtPeriod && pmtPeriod.hasData) ? pmtPeriod.bySeller : {};
+    const actBySeller = actPeriodPmt ? actPeriodPmt.bySeller : {};
+
+    const rows = Object.values(map).map(s => {
+      const p = profBySeller[s.id];
+      const m = pmtBySeller[s.id];
+      const aClosed = actBySeller[s.id];
+      const metaGmv = m ? m.gmv : 0;
+      const actGmvClosed = aClosed ? aClosed.gmv : 0;
+      const metaTrLiqPct = (m && m.procGmv > 0) ? m.trLiqPct : 0;
+      return {
+        ...s,
+        inStockPct: s.activeSkus > 0 ? (s.inStockSkus / s.activeSkus) * 100 : 0,
+        review: s.scoreWeight > 0 ? (s.scoreSum / s.scoreWeight) : 0,
+        conv: s.sessions > 0 ? (s.orders / s.sessions) * 100 : 0,
+        approval: s.captOrders > 0 ? (s.procOrders / s.captOrders) * 100 : 0,
+        ticket: s.orders > 0 ? (s.gmv / s.orders) : 0,
+        netMdPct: s.promoGmv > 0 ? (s.sellerCost / s.promoGmv) * 100 : 0,
+        otd: s.deliv > 0 ? (s.onTime / s.deliv) * 100 : 0,
+        dispDays: s.dispCnt > 0 ? (s.dispSum / s.dispCnt) : 0,
+        cancelPct: s.totalAll > 0 ? (s.canceledAll / s.totalAll) * 100 : 0,
+        commBrl: p ? p.commBrl : 0,
+        contribBrl: p ? p.contribBrl : 0,
+        trGross: p ? p.trGross : 0,
+        trNet: p ? p.trNet : 0,
+        lostCommBrl: p ? p.lostCommBrl : 0,
+        metaGmv,
+        actGmvClosed,
+        metaAttainPct: metaGmv > 0 ? (actGmvClosed / metaGmv) * 100 : 0,
+        metaTrLiqPct,
+        trNetDiffMeta: (p && metaTrLiqPct > 0) ? (p.trNet - metaTrLiqPct) : 0
+      };
+    });
+
+    lastCbtSellerRows = rows;
+
+    const activeRows = rows.filter(r => r.gmv > 0 || r.sessions > 0);
+    const profActiveRows = rows.filter(r => r.commBrl > 0);
+    const avg = (fn) => activeRows.length ? activeRows.reduce((a, r) => a + fn(r), 0) / activeRows.length : 0;
+    const benchConv = avg(r => r.conv);
+    const benchStock = avg(r => r.inStockPct);
+    const benchOtd = avg(r => r.otd);
+    const benchTrNet = profActiveRows.length
+      ? profActiveRows.reduce((a, r) => a + r.trNet, 0) / profActiveRows.length
+      : 0;
+
+    const alerts = [];
+    const worstOtd = [...rows].filter(r => r.deliv >= 10).sort((a, b) => a.otd - b.otd)[0];
+    if (worstOtd && worstOtd.otd < 85) {
+      alerts.push({
+        cls: 'bg-rose-50 border-rose-200 text-rose-800',
+        title: `SLA Crítico: ${worstOtd.id}`,
+        desc: `OTD em ${fmtPct(worstOtd.otd, 1)} e ${fmtInt(worstOtd.overdue)} pedidos atrasados em aberto.`,
+        action: `toggleFilter('seller', '${escJs(worstOtd.id)}')`
+      });
+    }
+
+    const worstMeta = [...rows]
+      .filter(r => r.metaGmv >= 20000 && r.metaAttainPct < 85)
+      .sort((a, b) => (a.actGmvClosed - a.metaGmv) - (b.actGmvClosed - b.metaGmv))[0];
+    if (worstMeta) {
+      alerts.push({
+        cls: 'bg-amber-50 border-amber-200 text-amber-900',
+        title: `Gap vs. Meta (D-1): ${worstMeta.id}`,
+        desc: `Atingimento de ${fmtPct(worstMeta.metaAttainPct, 1)} (${fmtBRL(worstMeta.actGmvClosed)} / Meta ${fmtBRL(worstMeta.metaGmv)}).`,
+        action: `toggleFilter('seller', '${escJs(worstMeta.id)}')`
+      });
+    }
+
+    const worstStock = [...rows].filter(r => r.activeSkus >= 20).sort((a, b) => a.inStockPct - b.inStockPct)[0];
+    if (worstStock && worstStock.inStockPct < 75) {
+      alerts.push({
+        cls: 'bg-amber-50 border-amber-200 text-amber-800',
+        title: `Ruptura Elevada: ${worstStock.id}`,
+        desc: `Apenas ${fmtPct(worstStock.inStockPct, 0)} de disponibilidade (${fmtInt(ruptureCount)} SKUs críticos no setor).`,
+        action: `toggleFilter('seller', '${escJs(worstStock.id)}')`
+      });
+    }
+
+    const bestConv = [...rows].filter(r => r.sessions >= 200).sort((a, b) => b.conv - a.conv)[0];
+    if (bestConv) {
+      alerts.push({
+        cls: 'bg-emerald-50 border-emerald-200 text-emerald-800',
+        title: `Destaque Conversão: ${bestConv.id}`,
+        desc: `Conversão de ${fmtPct(bestConv.conv, 2)} (média CBT: ${fmtPct(benchConv, 2)}) com ${fmtBRL(bestConv.gmv)}.`,
+        action: `toggleFilter('seller', '${escJs(bestConv.id)}')`
+      });
+    }
+
+    if (lostRuptureGmv > 500) {
+      alerts.push({
+        cls: 'bg-indigo-50 border-indigo-200 text-indigo-800',
+        title: `Receita na Mesa: ${fmtBRL(lostRuptureGmv)}`,
+        desc: `Estimativa de venda perdida em SKUs com alto tráfego e estoque ≤ 3 un.`,
+        action: `switchTab('catalog')`
+      });
+    }
+
+    document.getElementById('cbtAlertsContainer').innerHTML = alerts.length
+      ? alerts.slice(0, 4).map(a => `
+          <div onclick="${a.action}" class="cursor-pointer rounded-xl border p-2.5 transition hover:shadow-sm ${a.cls}">
+            <p class="text-xs font-bold">${escHtml(a.title)}</p>
+            <p class="text-[11px] opacity-90 mt-0.5 leading-snug">${escHtml(a.desc)}</p>
+          </div>
+        `).join('')
+      : '<p class="text-xs text-slate-400 col-span-4">Nenhuma anomalia crítica detectada neste recorte.</p>';
+
+    const visibleRows = rows
+      .filter(r => !query || r.id.toLowerCase().includes(query))
+      .sort((a, b) => compareSortValues(a, b, cbtMatrixSort.key, cbtMatrixSort.dir));
+
+    const pill = (text, goodCond, warnCond) => {
+      const cls = goodCond
+        ? 'bg-emerald-50 text-emerald-700'
+        : (warnCond ? 'bg-amber-50 text-amber-700' : 'bg-rose-50 text-rose-700');
+      return `<span class="px-1.5 py-0.5 rounded font-semibold ${cls}">${text}</span>`;
+    };
+
+    document.getElementById('cbtDiagnosticMatrixBody').innerHTML = visibleRows.map(r => {
+      const isSel = f.seller === r.id;
+      const isDim = f.seller !== 'ALL' && !isSel;
+      return `
+        <tr onclick="toggleFilter('seller', '${escJs(r.id)}')"
+            class="cursor-pointer transition ${isSel ? 'bg-blue-50 ring-1 ring-inset ring-blue-300' : 'hover:bg-slate-50'} ${isDim ? 'opacity-40' : ''}">
+          <td class="py-2 pr-2 font-bold text-blue-700 whitespace-nowrap">${escHtml(r.id)}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${fmtInt(r.sessions)}</td>
+          <td class="py-2 px-2 text-right">${r.activeSkus > 0 ? pill(fmtPct(r.inStockPct, 0), r.inStockPct >= benchStock, r.inStockPct >= 65) : '-'}</td>
+          <td class="py-2 px-2 text-right text-slate-700">${r.review > 0 ? fmtDec(r.review, 1) + '★' : '-'}</td>
+          <td class="py-2 px-2 text-right">${r.sessions > 0 ? pill(fmtPct(r.conv, 2), r.conv >= benchConv, r.conv >= benchConv * 0.7) : '-'}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${r.captOrders > 0 ? fmtPct(r.approval, 0) : '-'}</td>
+          <td class="py-2 px-2 text-right font-bold text-slate-900">${fmtBRL(r.gmv)}</td>
+          <td class="py-2 px-2 text-right text-slate-500" title="Realizado fechado D-1 líq. canc.: ${fmtBRL(r.actGmvClosed)}">${r.metaGmv > 0 ? fmtBRL(r.metaGmv) : '-'}</td>
+          <td class="py-2 px-2 text-right">${r.metaGmv > 0 ? pill(fmtPct(r.metaAttainPct, 0), r.metaAttainPct >= 100, r.metaAttainPct >= 80) : '-'}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${r.commBrl > 0 ? fmtPct(r.trGross, 1) : '-'}</td>
+          <td class="py-2 px-2 text-right" title="Contribuição Líquida: ${fmtBRL(r.contribBrl)}">
+            ${r.commBrl > 0 ? pill(fmtPct(r.trNet, 1), r.trNet >= Math.max(12, benchTrNet), r.trNet >= 8) : '-'}
+          </td>
+          <td class="py-2 px-2 text-right text-slate-600">${r.orders > 0 ? fmtBRL(r.ticket) : '-'}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${r.promoGmv > 0 ? fmtPct(r.netMdPct, 1) : '-'}</td>
+          <td class="py-2 px-2 text-right">${r.deliv > 0 ? pill(fmtPct(r.otd, 0), r.otd >= Math.max(85, benchOtd), r.otd >= 75) : '-'}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${r.dispCnt > 0 ? fmtDec(r.dispDays, 1) + 'd' : '-'}</td>
+          <td class="py-2 px-2 text-right font-bold ${r.overdue > 0 ? 'text-rose-600' : 'text-slate-400'}">${fmtInt(r.overdue)}</td>
+          <td class="py-2 pl-2 text-right ${r.cancelPct > 5 ? 'text-rose-600 font-semibold' : 'text-slate-600'}">${r.totalAll > 0 ? fmtPct(r.cancelPct, 1) : '-'}</td>
+        </tr>
+      `;
+    }).join('');
+
+    return { rows, alerts };
+  }
+
+  /**
+   * Briefing Matinal pronto para colar no Slack, Google Chat ou E-mail
+   */
+  function copyCbtMorningBriefing() {
+    if (!lastCbtBriefingSnapshot) return;
+    const s = lastCbtBriefingSnapshot;
+    const accStr = s.gmvAccPct !== null ? ` (Acurácia 14d: ${fmtPct(s.gmvAccPct, 1)})` : '';
+
+    const lines = [
+      `📊 *BRIEFING CROSS BORDER MAGALU* — ${s.todayIso}`,
+      `Escopo: ${s.scopeLabel} | Regime: ${s.regimeLabel} | Base MTD: ${s.mtdRangeLabel}`,
+      ``,
+      `📈 *Vendas MTD & Projeção*`,
+      `• GMV MTD: ${fmtBRL(s.mtdGmv)} | ${fmtInt(s.mtdOrders)} pedidos | Ticket: ${fmtBRL(s.mtdTicket)}`,
+      `• Funil MTD: ${fmtInt(s.mtdSessions)} sessões | Conv.: ${fmtPct(s.mtdConvPct, 2)} | Aprov.: ${fmtPct(s.mtdApprovalPct, 1)}`,
+      `• Fechamento do Mês (Est.): ${fmtBRL(s.mtdEndEst)}`,
+      ...(s.metaMonthGmv > 0 ? [
+        `🎯 *Meta Oficial PMT*: MTD ${fmtPct(s.metaMtdGmv > 0 ? (s.mtdGmv / s.metaMtdGmv) * 100 : 0, 1)} (Meta MTD: ${fmtBRL(s.metaMtdGmv)}) | Est. Mês: ${fmtPct((s.mtdEndEst / s.metaMonthGmv) * 100, 1)} vs. ${fmtBRL(s.metaMonthGmv)} (Gap: ${s.mtdEndEst - s.metaMonthGmv >= 0 ? '+' : ''}${fmtBRL(s.mtdEndEst - s.metaMonthGmv)})`
+      ] : []),
+      `• Projeção Próx. 14d: ${fmtBRL(s.next14Gmv)} | ~${fmtInt(s.next14Orders)} pedidos${accStr}`,
+      ``,
+      `💰 *Rentabilidade Magalu (MTD)*`,
+      `• Comissão Bruta: ${fmtBRL(s.mtdCommBrl)} (TR Bruto: ${fmtPct(s.mtdTrGross, 1)})`,
+      `• Contribuição Líq. pós-Rebate: ${fmtBRL(s.mtdContribBrl)} (TR Líq.: ${fmtPct(s.mtdTrNet, 1)})`,
+      ``,
+      `🏷️ *Trade & Queima de Rebate Magalu (MTD)*`,
+      `• Rebate MTD: ${fmtBRL(s.rebatePred.mtdActual)} | Estimado Mês: ${fmtBRL(s.rebatePred.mtdEndEst)}`,
+      `• Próx. 14d: ${fmtBRL(s.rebatePred.next14)} | Cobertura Magalu: ${fmtPct(s.rebatePred.magaluCovPct, 1)} | ${fmtInt(s.rebatePred.activeCount)} camp. ativas (${fmtInt(s.rebatePred.expiringCount)} vencem no mês)`,
+      ``,
+      `🚚 *Operação, Risco & Ruptura (${s.periodLabel})*`,
+      `• Saúde: OTD ${fmtPct(s.otdPct, 1)} | Cancelamento ${fmtPct(s.cancelPct, 1)}`,
+      `• Pipeline Crítico SLA: ${fmtInt(s.cancelPred.overdueOpen)} atrasados + ${fmtInt(s.cancelPred.due48h)} vencem 48h → Risco est. de ~${fmtInt(s.cancelPred.estTickets)} reembolsos (${fmtBRL(s.cancelPred.estGmvRisk)})`,
+      `• Oportunidade Perdida por Ruptura: ${fmtBRL(s.lostRuptureGmv)} em ${fmtInt(s.ruptureCount)} SKUs críticos (estoque ≤ 3)`
+    ];
+
+    if (s.alerts && s.alerts.length) {
+      lines.push(``, `🚨 *Destaques & Pontos de Atenção*`);
+      s.alerts.slice(0, 3).forEach(a => lines.push(`• ${a.title}: ${a.desc}`));
+    }
+
+    const text = lines.join('\n');
+    const feedback = () => {
+      const btn = document.getElementById('btnCopyBriefing');
+      const lbl = document.getElementById('btnCopyBriefingLabel');
+      if (!btn || !lbl) return;
+      const orig = lbl.textContent;
+      lbl.textContent = 'Briefing copiado!';
+      btn.classList.remove('bg-[#0086ff]', 'hover:bg-[#006fd6]');
+      btn.classList.add('bg-emerald-600', 'hover:bg-emerald-700');
+      setTimeout(() => {
+        lbl.textContent = orig;
+        btn.classList.remove('bg-emerald-600', 'hover:bg-emerald-700');
+        btn.classList.add('bg-[#0086ff]', 'hover:bg-[#006fd6]');
+      }, 2200);
+    };
+
+    const fallbackCopy = () => {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try { document.execCommand('copy'); feedback(); } catch (e) {}
+      document.body.removeChild(ta);
+    };
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(feedback).catch(fallbackCopy);
+    } else {
+      fallbackCopy();
+    }
+  }
+
+  function exportCbtDiagnosticCsv() {
+    if (!lastCbtSellerRows.length) return;
+    const lines = [[
+      'seller_id', 'sessoes', 'skus_ativos', 'pct_in_stock', 'nota_media',
+      'conversao_pct', 'aprovacao_pct', 'gmv', 'meta_gmv', 'atingimento_meta_pct', 'receita_liquida',
+      'comissao_bruta_brl', 'contribuicao_liq_brl', 'take_rate_bruto_pct', 'take_rate_liq_pct', 'meta_tr_liq_pct',
+      'ticket_medio', 'markdown_liq_pct', 'otd_pct', 'expedicao_dias',
+      'atrasos_abertos', 'cancelamento_pct'
+    ].join(',')];
+
+    lastCbtSellerRows.forEach(r => {
+      lines.push([
+        r.id, r.sessions, r.activeSkus, r.inStockPct.toFixed(1), r.review.toFixed(2),
+        r.conv.toFixed(2), r.approval.toFixed(1), r.gmv.toFixed(2), r.metaGmv.toFixed(2), r.metaAttainPct.toFixed(1), r.net.toFixed(2),
+        r.commBrl.toFixed(2), r.contribBrl.toFixed(2), r.trGross.toFixed(2), r.trNet.toFixed(2), r.metaTrLiqPct.toFixed(2),
+        r.ticket.toFixed(2), r.netMdPct.toFixed(1), r.otd.toFixed(1), r.dispDays.toFixed(1),
+        r.overdue, r.cancelPct.toFixed(1)
+      ].join(','));
+    });
+
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cbt_diagnostico_${rawPayload.startDate}_${rawPayload.endDate}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+</script>

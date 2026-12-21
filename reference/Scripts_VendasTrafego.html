@@ -1,0 +1,1273 @@
+<script>
+  // =========================================================================
+  // 1. MAPAS DE ÍNDICES DOS CUBOS E ESTILOS DE CONTROLES SEGMENTADOS
+  // =========================================================================
+  const ORD_IDX = Object.freeze({
+    BUCKET: 0, SELLER: 1, STEP: 2, UF: 3, CHANNEL: 4,
+    ORDERS: 5, UNITS: 6, GMV: 7, DISC: 8, NET: 9,
+    DISC_CNT: 10, FREE_SHIP_CNT: 11, DL_CNT: 12, DL_SUM: 13,
+    OVERDUE_CNT: 14, SUB_CHANNEL: 15
+  });
+
+  const TRF_IDX = Object.freeze({
+    BUCKET: 0, SELLER: 1, ACQ_CHANNEL: 2, DEVICE: 3, SESSIONS: 4, VISITORS: 5
+  });
+
+  const SLA_IDX = Object.freeze({
+    BUCKET: 0, SELLER: 1, UF: 2, SLA_BUCKET: 3,
+    ACTIVE: 4, DELIV: 5, ON_TIME: 6, DISP: 7, TRANS: 8, TRACK: 9,
+    OVERDUE: 10, DUE48: 11, PROM_SUM: 12, ACT_SUM: 13, DISP_SUM: 14, TRANS_SUM: 15
+  });
+
+  const SCAT_IDX = Object.freeze({
+    BUCKET: 0, SELLER: 1, CATEGORY: 2, CHANNEL: 3, SUB_CHANNEL: 4,
+    UF: 5, ORDERS: 6, UNITS: 7, GMV_ITEM: 8, VALOR_VENDA: 9
+  });
+
+  const CLS_MODE_BTN_ON = 'px-3 py-1.5 text-xs font-semibold rounded-md bg-blue-600 text-white shadow-sm transition';
+  const CLS_MODE_BTN_OFF = 'px-3 py-1.5 text-xs font-semibold rounded-md text-slate-600 hover:text-slate-900 transition';
+  const CLS_METRIC_BTN_ON = 'px-2.5 py-1 rounded-md font-semibold bg-white text-blue-600 shadow-sm transition';
+  const CLS_METRIC_BTN_OFF = 'px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition';
+  const CLS_GRAN_BTN_ON = 'px-2 py-0.5 rounded font-semibold bg-white text-blue-600 shadow-sm transition';
+  const CLS_GRAN_BTN_OFF = 'px-2 py-0.5 rounded font-semibold text-slate-600 hover:text-slate-900 transition';
+
+  const onChartHoverCursor = (evt, els) => {
+    evt.native.target.style.cursor = els.length ? 'pointer' : 'default';
+  };
+
+  function setSegmentButtonState(btnId, isActive, activeClass, inactiveClass) {
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+    btn.className = isActive ? activeClass : inactiveClass;
+    btn.setAttribute('aria-pressed', String(isActive));
+  }
+
+  function compareSortValues(a, b, key, dir) {
+    const va = a[key];
+    const vb = b[key];
+    const cmp = typeof va === 'string' ? va.localeCompare(vb) : ((va || 0) - (vb || 0));
+    return dir === 'asc' ? cmp : -cmp;
+  }
+
+  // =========================================================================
+  // 2. CONTROLES DE MODO (REGIME, MÉTRICA DIÁRIA E GRANULARIDADE DE CANAL)
+  // =========================================================================
+  function setOrderViewMode(mode) {
+    orderViewMode = mode;
+    const isProc = mode === 'PROC';
+
+    setSegmentButtonState('orderModeBtn_PROC', isProc, CLS_MODE_BTN_ON, CLS_MODE_BTN_OFF);
+    setSegmentButtonState('orderModeBtn_CAPT', !isProc, CLS_MODE_BTN_ON, CLS_MODE_BTN_OFF);
+
+    const textMap = {
+      orderModeSubtitle: isProc
+        ? 'Exibindo pedidos por data de aprovação de pagamento'
+        : 'Exibindo todos os pedidos gerados no checkout por data de captação',
+      kpiConvLabel: isProc ? 'Conversão Processada' : 'Conversão Captada',
+      kpiGmvLabel: isProc ? 'GMV Processado' : 'GMV Captado',
+      kpiNetLabel: isProc ? 'Receita Líquida Processada' : 'Receita Líquida Captada',
+      storeMatrixTitle: isProc
+        ? 'Matriz Comparativa de Sellers Cross Border (Pedidos Processados)'
+        : 'Matriz Comparativa de Sellers Cross Border (Pedidos Captados)',
+      trfKpiConvLabel: isProc ? 'Taxa de Conversão (Proc.)' : 'Taxa de Conversão (Capt.)',
+      thStoreOrders: isProc ? 'Subpedidos Processados' : 'Subpedidos Captados',
+      thStoreGmv: isProc ? 'GMV Processado ▾' : 'GMV Captado ▾',
+      stepChartTitle: isProc ? 'Subpedidos Processados por Etapa' : 'Subpedidos Captados por Etapa',
+      ufChartTitle: isProc ? 'Top 10 Estados (UF) por GMV Processado' : 'Top 10 Estados (UF) por GMV Captado'
+    };
+
+    Object.entries(textMap).forEach(([id, text]) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    });
+
+    attachGlossaryTooltips();
+    renderAll();
+  }
+
+  function setDailyMetric(mode) {
+    dailyMetricMode = mode;
+    ['gmv', 'orders', 'discount'].forEach(m => {
+      setSegmentButtonState('metricBtn_' + m, m === mode, CLS_METRIC_BTN_ON, CLS_METRIC_BTN_OFF);
+    });
+    renderAll();
+  }
+
+  function setChannelGranularity(gran) {
+    channelGranularity = gran;
+    const isMacro = gran === 'MACRO';
+
+    setSegmentButtonState('chGranBtn_MACRO', isMacro, CLS_GRAN_BTN_ON, CLS_GRAN_BTN_OFF);
+    setSegmentButtonState('chGranBtn_SUB', !isMacro, CLS_GRAN_BTN_ON, CLS_GRAN_BTN_OFF);
+
+    document.getElementById('thChannelCol').textContent = isMacro ? 'Canal Parceiro' : 'Subcanal E-comm';
+    document.getElementById('channelSubtitleHint').textContent = isMacro
+      ? 'Abertura comercial Apolo (Orgânico, Mídia, CRM, B2B, MVC)'
+      : 'Detalhamento por Subcanal E-comm (PLA, DSA, Email, Push, Clube...)';
+
+    renderSalesAndTraffic();
+  }
+
+  // =========================================================================
+  // 3. AGREGAÇÃO DOS CUBOS DE TRÁFEGO, PEDIDOS E SLA
+  // =========================================================================
+  function aggregateTrafficSlice(tCube, prevTCube, f) {
+    let totalSessions = 0;
+    let totalVisitors = 0;
+    let prevSessions = 0;
+    const sessionsByDate = {};
+    const byAcqChannel = {};
+    const byDevice = {};
+
+    for (let i = 0; i < tCube.length; i++) {
+      const r = tCube[i];
+      const matchSeller = (f.seller === 'ALL' || r[TRF_IDX.SELLER] === f.seller);
+      const matchDate = (!f.date || r[TRF_IDX.BUCKET] === f.date);
+      const matchAcq = (!f.acqChannel || r[TRF_IDX.ACQ_CHANNEL] === f.acqChannel);
+      const matchDev = (!f.device || r[TRF_IDX.DEVICE] === f.device);
+      const sessions = r[TRF_IDX.SESSIONS];
+
+      if (matchSeller && matchDate && matchAcq && matchDev) {
+        totalSessions += sessions;
+        totalVisitors += r[TRF_IDX.VISITORS];
+      }
+      if (matchSeller && matchAcq && matchDev) {
+        sessionsByDate[r[TRF_IDX.BUCKET]] = (sessionsByDate[r[TRF_IDX.BUCKET]] || 0) + sessions;
+      }
+      if (matchSeller && matchDate && matchDev) {
+        byAcqChannel[r[TRF_IDX.ACQ_CHANNEL]] = (byAcqChannel[r[TRF_IDX.ACQ_CHANNEL]] || 0) + sessions;
+      }
+      if (matchSeller && matchDate && matchAcq) {
+        byDevice[r[TRF_IDX.DEVICE]] = (byDevice[r[TRF_IDX.DEVICE]] || 0) + sessions;
+      }
+    }
+
+    for (let i = 0; i < prevTCube.length; i++) {
+      const r = prevTCube[i];
+      if (
+        (f.seller === 'ALL' || r[TRF_IDX.SELLER] === f.seller) &&
+        (!f.acqChannel || r[TRF_IDX.ACQ_CHANNEL] === f.acqChannel) &&
+        (!f.device || r[TRF_IDX.DEVICE] === f.device)
+      ) {
+        prevSessions += r[TRF_IDX.SESSIONS];
+      }
+    }
+
+    return { totalSessions, totalVisitors, prevSessions, sessionsByDate, byAcqChannel, byDevice };
+  }
+
+  function sumFilteredOrders(cube, f) {
+    let orders = 0;
+    let gmv = 0;
+
+    for (let i = 0; i < cube.length; i++) {
+      const r = cube[i];
+      const subCh = r[ORD_IDX.SUB_CHANNEL] || r[ORD_IDX.CHANNEL];
+      if (
+        (f.seller === 'ALL' || r[ORD_IDX.SELLER] === f.seller) &&
+        (f.step === 'ALL' || r[ORD_IDX.STEP] === f.step) &&
+        (!f.date || r[ORD_IDX.BUCKET] === f.date) &&
+        (!f.uf || r[ORD_IDX.UF] === f.uf) &&
+        (!f.salesChannel || r[ORD_IDX.CHANNEL] === f.salesChannel) &&
+        (!f.subChannel || subCh === f.subChannel)
+      ) {
+        orders += r[ORD_IDX.ORDERS];
+        gmv += r[ORD_IDX.GMV];
+      }
+    }
+
+    return { orders, gmv };
+  }
+
+  function aggregateOrdersSlice(oCube, prevOCube, f) {
+    let gmv = 0, discount = 0, netRev = 0, subOrders = 0, units = 0;
+    let discOrders = 0, freeShipOrders = 0, deadlineSum = 0, deadlineCount = 0;
+    let canceledAll = 0, totalAll = 0;
+
+    const salesByDate = {};
+    const byStep = {};
+    const byState = {};
+    const byMacroChannel = {};
+    const bySubChannel = {};
+    const drillSubChannels = {};
+
+    for (let i = 0; i < oCube.length; i++) {
+      const r = oCube[i];
+      const macroCh = r[ORD_IDX.CHANNEL] || 'Outros';
+      const subCh = r[ORD_IDX.SUB_CHANNEL] || macroCh;
+      const bucket = r[ORD_IDX.BUCKET];
+      const step = r[ORD_IDX.STEP];
+      const uf = r[ORD_IDX.UF];
+      const orders = r[ORD_IDX.ORDERS];
+      const rowGmv = r[ORD_IDX.GMV];
+      const rowDisc = r[ORD_IDX.DISC];
+      const rowNet = r[ORD_IDX.NET];
+
+      const matchSeller = (f.seller === 'ALL' || r[ORD_IDX.SELLER] === f.seller);
+      const matchStep = (f.step === 'ALL' || step === f.step);
+      const matchDate = (!f.date || bucket === f.date);
+      const matchUf = (!f.uf || uf === f.uf);
+      const matchMacroCh = (!f.salesChannel || macroCh === f.salesChannel);
+      const matchSubCh = (!f.subChannel || subCh === f.subChannel);
+      const matchChAll = matchMacroCh && matchSubCh;
+
+      if (matchSeller && matchStep && matchDate && matchUf && matchChAll) {
+        subOrders += orders;
+        units += r[ORD_IDX.UNITS];
+        gmv += rowGmv;
+        discount += rowDisc;
+        netRev += rowNet;
+        discOrders += r[ORD_IDX.DISC_CNT];
+        freeShipOrders += r[ORD_IDX.FREE_SHIP_CNT];
+        deadlineCount += r[ORD_IDX.DL_CNT];
+        deadlineSum += r[ORD_IDX.DL_SUM];
+      }
+
+      if (matchSeller && matchDate && matchUf && matchChAll) {
+        totalAll += orders;
+        if (step === 'Cancelado') canceledAll += orders;
+        byStep[step] = (byStep[step] || 0) + orders;
+      }
+
+      if (matchSeller && matchStep && matchUf && matchChAll) {
+        if (!salesByDate[bucket]) salesByDate[bucket] = { gmv: 0, net: 0, orders: 0, discount: 0 };
+        salesByDate[bucket].orders += orders;
+        salesByDate[bucket].gmv += rowGmv;
+        salesByDate[bucket].discount += rowDisc;
+        salesByDate[bucket].net += rowNet;
+      }
+
+      if (matchSeller && matchStep && matchDate && matchChAll) {
+        if (!byState[uf]) byState[uf] = { orders: 0, gmv: 0 };
+        byState[uf].orders += orders;
+        byState[uf].gmv += rowGmv;
+      }
+
+      if (matchSeller && matchStep && matchDate && matchUf) {
+        if (!byMacroChannel[macroCh]) byMacroChannel[macroCh] = { orders: 0, gmv: 0, net: 0 };
+        byMacroChannel[macroCh].orders += orders;
+        byMacroChannel[macroCh].gmv += rowGmv;
+        byMacroChannel[macroCh].net += rowNet;
+      }
+
+      if (matchSeller && matchStep && matchDate && matchUf && matchMacroCh) {
+        if (!bySubChannel[subCh]) bySubChannel[subCh] = { orders: 0, gmv: 0, net: 0 };
+        bySubChannel[subCh].orders += orders;
+        bySubChannel[subCh].gmv += rowGmv;
+        bySubChannel[subCh].net += rowNet;
+
+        if (f.salesChannel) {
+          if (!drillSubChannels[subCh]) drillSubChannels[subCh] = { orders: 0, gmv: 0 };
+          drillSubChannels[subCh].orders += orders;
+          drillSubChannels[subCh].gmv += rowGmv;
+        }
+      }
+    }
+
+    let prevOrders = 0, prevGmv = 0, prevDiscount = 0, prevNetRev = 0;
+    for (let i = 0; i < prevOCube.length; i++) {
+      const r = prevOCube[i];
+      const macroCh = r[ORD_IDX.CHANNEL] || 'Outros';
+      const subCh = r[ORD_IDX.SUB_CHANNEL] || macroCh;
+      if (
+        (f.seller === 'ALL' || r[ORD_IDX.SELLER] === f.seller) &&
+        (f.step === 'ALL' || r[ORD_IDX.STEP] === f.step) &&
+        (!f.uf || r[ORD_IDX.UF] === f.uf) &&
+        (!f.salesChannel || macroCh === f.salesChannel) &&
+        (!f.subChannel || subCh === f.subChannel)
+      ) {
+        prevOrders += r[ORD_IDX.ORDERS];
+        prevGmv += r[ORD_IDX.GMV];
+        prevDiscount += r[ORD_IDX.DISC];
+        prevNetRev += r[ORD_IDX.NET];
+      }
+    }
+
+    return {
+      kpis: {
+        gmv, discount, netRev, subOrders, units,
+        discOrders, freeShipOrders, deadlineSum, deadlineCount,
+        canceledAll, totalAll
+      },
+      prevKpis: { prevOrders, prevGmv, prevDiscount, prevNetRev },
+      salesByDate, byStep, byState, byMacroChannel, bySubChannel, drillSubChannels
+    };
+  }
+
+  function countOfficialOverdueOrders(sCube, f) {
+    let overdue = 0;
+    for (let i = 0; i < sCube.length; i++) {
+      const s = sCube[i];
+      if (
+        (f.seller === 'ALL' || s[SLA_IDX.SELLER] === f.seller) &&
+        (!f.date || s[SLA_IDX.BUCKET] === f.date) &&
+        (!f.uf || s[SLA_IDX.UF] === f.uf) &&
+        (!f.slaBucket || s[SLA_IDX.SLA_BUCKET] === f.slaBucket)
+      ) {
+        overdue += s[SLA_IDX.OVERDUE];
+      }
+    }
+    return overdue;
+  }
+
+  function updateSalesKpiCards(traffic, ordAgg, officialOverdueOrders) {
+    const { totalSessions, totalVisitors, prevSessions } = traffic;
+    const {
+      gmv, discount, netRev, subOrders, units,
+      discOrders, freeShipOrders, deadlineSum, deadlineCount,
+      canceledAll, totalAll
+    } = ordAgg.kpis;
+    const { prevOrders, prevGmv, prevDiscount, prevNetRev } = ordAgg.prevKpis;
+
+    const convRate = totalSessions > 0 ? (subOrders / totalSessions) * 100 : 0;
+    const prevConvRate = prevSessions > 0 ? (prevOrders / prevSessions) * 100 : 0;
+    const avgSla = deadlineCount > 0 ? (deadlineSum / deadlineCount) : 0;
+    const cancelPct = totalAll > 0 ? (canceledAll / totalAll) * 100 : 0;
+    const modeTag = orderViewMode === 'PROC' ? 'aprovados' : 'captados';
+
+    animateMetric('kpiSessions', totalSessions, fmtInt);
+    renderDeltaBadge('kpiSessions', totalSessions, prevSessions);
+    document.getElementById('kpiVisitors').textContent = `${fmtInt(totalVisitors)} usuários (soma)`;
+
+    animateMetric('kpiConvRate', convRate, (v) => fmtPct(v, 2));
+    renderDeltaBadge('kpiConvRate', convRate, prevSessions > 0 ? prevConvRate : null, { isPoints: true });
+    document.getElementById('kpiOrdersSub').textContent = `${fmtInt(subOrders)} ${modeTag} (${fmtInt(units)} itens)`;
+
+    animateMetric('kpiGmv', gmv, fmtBRL);
+    renderDeltaBadge('kpiGmv', gmv, prevGmv);
+    const canShowPmtSales = (typeof isPmtFilterCompatible === 'function') ? isPmtFilterCompatible(filterState) : false;
+    const pmtSales = (typeof aggregatePmtSlice === 'function' && canShowPmtSales) ? aggregatePmtSlice(filterState) : null;
+    const actSalesPmt = (pmtSales && pmtSales.hasData && typeof computeUnifiedActualsForPmt === 'function')
+      ? computeUnifiedActualsForPmt(filterState, pmtSales)
+      : null;
+    if (typeof renderTargetBadge === 'function') {
+      const rangeTag = pmtSales && pmtSales.hasData
+        ? `${fmtBrDayMonth(pmtSales.range.startDate)}–${fmtBrDayMonth(pmtSales.range.endDate)} • Líq. Canc.`
+        : '';
+      renderTargetBadge('kpiGmv', actSalesPmt ? actSalesPmt.gmv : 0, pmtSales ? pmtSales.kpis.gmv : 0, {
+        label: orderViewMode === 'PROC' ? 'Meta D-1' : 'Meta Capt.',
+        tooltip: rangeTag,
+        hide: !canShowPmtSales || !pmtSales || !pmtSales.hasData
+      });
+    }
+    document.getElementById('kpiTicket').textContent = `Ticket médio: ${fmtBRL(subOrders > 0 ? gmv / subOrders : 0)}`;
+
+    animateMetric('kpiNetRev', netRev, fmtBRL);
+    renderDeltaBadge('kpiNetRev', netRev, prevNetRev);
+    document.getElementById('kpiFreeShip').textContent = `Frete grátis: ${fmtPct(subOrders > 0 ? (freeShipOrders / subOrders) * 100 : 0)}`;
+
+    animateMetric('kpiDiscount', discount, fmtBRL);
+    renderDeltaBadge('kpiDiscount', discount, prevDiscount);
+    document.getElementById('kpiDiscountMeta').textContent =
+      `${fmtPct(gmv > 0 ? (discount / gmv) * 100 : 0)} do GMV • ${fmtPct(subOrders > 0 ? (discOrders / subOrders) * 100 : 0, 0)} c/ desc.`;
+
+    document.getElementById('kpiSla').textContent = deadlineCount > 0 ? `${avgSla.toFixed(1)} dias` : '- dias';
+    const coEl = document.getElementById('kpiCancelOverdue');
+    coEl.textContent = `Canc.: ${fmtPct(cancelPct)} • Atrasos: ${fmtInt(officialOverdueOrders)}`;
+    coEl.className = officialOverdueOrders > 0 ? 'text-xs mt-1 font-semibold text-rose-600' : 'text-xs mt-1 text-slate-500';
+
+    // Popula os 4 KPIs próprios da Aba 3 (Tráfego & Conversão)
+    if (document.getElementById('trfKpiSessions')) {
+      const bucketCount = Math.max(1, Object.keys(traffic.sessionsByDate || {}).length);
+      animateMetric('trfKpiSessions', totalSessions, fmtInt);
+      renderDeltaBadge('trfKpiSessions', totalSessions, prevSessions);
+      document.getElementById('trfKpiSessionsSub').textContent =
+        `Média: ${fmtInt(totalSessions / bucketCount)} / período`;
+
+      animateMetric('trfKpiVisitors', totalVisitors, fmtInt);
+      const freq = totalVisitors > 0 ? (totalSessions / totalVisitors) : 0;
+      document.getElementById('trfKpiFreqSub').textContent =
+        `Frequência: ${fmtDec(freq, 2)} sessões/usuário`;
+
+      animateMetric('trfKpiConvRate', convRate, (v) => fmtPct(v, 2));
+      renderDeltaBadge('trfKpiConvRate', convRate, prevSessions > 0 ? prevConvRate : null, { isPoints: true });
+      document.getElementById('trfKpiOrdersSub').textContent =
+        `${fmtInt(subOrders)} subpedidos ${modeTag}`;
+
+      let mobSessions = 0;
+      Object.entries(traffic.byDevice || {}).forEach(([dev, cnt]) => {
+        if (/mobile|celular|smartphone|app/i.test(dev)) mobSessions += cnt;
+      });
+      const mobShare = totalSessions > 0 ? (mobSessions / totalSessions) * 100 : 0;
+      const topAcq = Object.entries(traffic.byAcqChannel || {}).sort((a, b) => b[1] - a[1])[0];
+      animateMetric('trfKpiMobileShare', mobShare, (v) => fmtPct(v, 1));
+      document.getElementById('trfKpiTopAcqSub').textContent = topAcq
+        ? `Líder: ${topAcq[0]} (${fmtPct(totalSessions > 0 ? (topAcq[1] / totalSessions) * 100 : 0, 0)})`
+        : 'Líder: -';
+    }
+  }
+
+  // =========================================================================
+  // 4. ORQUESTRADOR DAS ABAS 1 E 2
+  // =========================================================================
+  function renderSalesAndTraffic() {
+    const f = filterState;
+    const captCube = rawPayload.ordersCube || [];
+    const procCube = rawPayload.ordersProcCube || [];
+
+    const procAlert = document.getElementById('procEmptyAlert');
+    if (procAlert) {
+      const isMissingProc = (orderViewMode === 'PROC' && procCube.length === 0 && captCube.length > 0);
+      procAlert.classList.toggle('hidden', !isMissingProc);
+    }
+
+    const captSummary = sumFilteredOrders(captCube, f);
+    const procSummary = sumFilteredOrders(procCube, f);
+
+    const approvalBadge = document.getElementById('approvalRateBadge');
+    if (approvalBadge) {
+      if (captSummary.orders > 0 && procCube.length > 0) {
+        const ordApprPct = (procSummary.orders / captSummary.orders) * 100;
+        const gmvApprPct = captSummary.gmv > 0 ? (procSummary.gmv / captSummary.gmv) * 100 : 0;
+        approvalBadge.textContent =
+          `Taxa de Aprovação: ${fmtPct(ordApprPct, 1)} pedidos (${fmtInt(procSummary.orders)}/${fmtInt(captSummary.orders)}) • ${fmtPct(gmvApprPct, 1)} GMV`;
+      } else {
+        approvalBadge.textContent = 'Taxa de Aprovação: -';
+      }
+    }
+
+    const traffic = aggregateTrafficSlice(rawPayload.trafficCube || [], rawPayload.prevTrafficCube || [], f);
+    const ordAgg = aggregateOrdersSlice(getActiveOrdersCube(), getActivePrevOrdersCube(), f);
+    const officialOverdueOrders = countOfficialOverdueOrders(rawPayload.slaCube || [], f);
+
+    updateSalesKpiCards(traffic, ordAgg, officialOverdueOrders);
+
+    const canShowPmt = (typeof isPmtFilterCompatible === 'function') ? isPmtFilterCompatible(f) : false;
+    const pmtSlice = (typeof aggregatePmtSlice === 'function' && canShowPmt) ? aggregatePmtSlice(f) : null;
+    const actPmt = (pmtSlice && pmtSlice.hasData && typeof computeUnifiedActualsForPmt === 'function')
+      ? computeUnifiedActualsForPmt(f, pmtSlice)
+      : null;
+
+    renderSalesPmtFunnel(pmtSlice, actPmt, canShowPmt);
+    renderStoreMatrix(pmtSlice, actPmt, canShowPmt);
+    renderDailyChart(ordAgg.salesByDate, pmtSlice, canShowPmt);
+    renderStepChart(ordAgg.byStep);
+    renderUfChartAndPills(ordAgg.byState);
+    renderChannelTable(
+      channelGranularity === 'MACRO' ? ordAgg.byMacroChannel : ordAgg.bySubChannel,
+      ordAgg.drillSubChannels,
+      pmtSlice,
+      actPmt,
+      canShowPmt
+    );
+    renderSalesPmtCampaigns(pmtSlice, actPmt, canShowPmt);
+    renderTrafficCharts(ordAgg.salesByDate, traffic.sessionsByDate, traffic.byAcqChannel, traffic.byDevice);
+  }
+
+  // =========================================================================
+  // 5. COMPONENTES VISUAIS DA ABA 1 (MATRIZ DE LOJAS, GRÁFICOS, CANAIS, APOLO)
+  // =========================================================================
+  function renderSalesPmtFunnel(pmtSlice, actPmt, canShowPmt) {
+    const sec = document.getElementById('salesPmtFunnelSection');
+    if (!sec) return;
+    if (!canShowPmt || !pmtSlice || !pmtSlice.hasData || !actPmt || pmtSlice.kpis.gmv <= 0) {
+      sec.classList.add('hidden');
+      return;
+    }
+    sec.classList.remove('hidden');
+
+    const k = pmtSlice.kpis;
+    const r = pmtSlice.range;
+    const regimeTag = orderViewMode === 'PROC' ? 'Processado Líq. Canc.' : 'Captado';
+    const scopeTxt = `${fmtBrDayMonth(r.startDate)} a ${fmtBrDayMonth(r.endDate)} (${pmtSlice.coveredDates.size}d fechados • ${regimeTag}${filterState.salesChannel ? ' • ' + filterState.salesChannel : ''})`;
+    document.getElementById('salesPmtScopeBadge').textContent = scopeTxt;
+
+    const gmvGap = actPmt.gmv - k.gmv;
+    const gmvAttain = k.gmv > 0 ? (actPmt.gmv / k.gmv) * 100 : 0;
+    const gapEl = document.getElementById('salesPmtGapHint');
+    gapEl.textContent = `Atingimento GMV: ${fmtPct(gmvAttain, 1)} • Gap: ${gmvGap >= 0 ? '+' : ''}${fmtBRL(gmvGap)}`;
+    gapEl.className = `text-xs font-bold tabular-nums ${gmvAttain >= 100 ? 'text-emerald-700' : (gmvAttain >= 85 ? 'text-amber-700' : 'text-rose-600')}`;
+
+    const hideTrafficMeta = Boolean(filterState.salesChannel && k.sessions <= 0);
+    const items = [
+      {
+        label: 'Visitas (Sessões)',
+        actual: actPmt.sessions,
+        target: hideTrafficMeta ? 0 : k.sessions,
+        fmt: fmtInt,
+        hint: hideTrafficMeta ? 'PMT sem meta de visitas neste canal' : null
+      },
+      {
+        label: 'Conversão (%)',
+        actual: actPmt.convPct,
+        target: (hideTrafficMeta || k.sessions <= 0) ? 0 : k.convPct,
+        fmt: (v) => fmtPct(v, 2),
+        isRate: true
+      },
+      {
+        label: 'Pedidos',
+        actual: actPmt.orders,
+        target: k.orders,
+        fmt: fmtInt
+      },
+      {
+        label: 'Ticket Médio',
+        actual: actPmt.ticket,
+        target: k.ticket,
+        fmt: fmtBRL,
+        isRate: true
+      },
+      {
+        label: orderViewMode === 'PROC' ? 'GMV Proc. Líq.' : 'GMV Captado',
+        actual: actPmt.gmv,
+        target: k.gmv,
+        fmt: fmtBRL,
+        highlight: true
+      }
+    ];
+
+    document.getElementById('salesPmtFunnelGrid').innerHTML = items.map(it => {
+      const hasT = it.target > 0;
+      const pct = hasT ? (it.actual / it.target) * 100 : 0;
+      const barW = hasT ? Math.max(3, Math.min(100, pct)) : 0;
+      const badgeCls = !hasT
+        ? 'bg-slate-100 text-slate-500'
+        : (pct >= 100 ? 'bg-emerald-100 text-emerald-800' : (pct >= 85 ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'));
+      const barCls = pct >= 100 ? 'bg-emerald-500' : (pct >= 85 ? 'bg-amber-500' : 'bg-rose-500');
+
+      return `
+        <div class="rounded-xl p-3 border ${it.highlight ? 'bg-blue-50/60 border-blue-200' : 'bg-white border-slate-200/80'}">
+          <div class="flex items-center justify-between gap-1">
+            <span class="text-[11px] font-semibold text-slate-500">${escHtml(it.label)}</span>
+            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${badgeCls}">
+              ${hasT ? fmtPct(pct, 1) : 's/ meta'}
+            </span>
+          </div>
+          <p class="text-base font-bold ${it.highlight ? 'text-blue-700' : 'text-slate-900'} mt-1 tabular-nums">${it.fmt(it.actual)}</p>
+          <p class="text-[11px] text-slate-500 mt-0.5 tabular-nums">${hasT ? `Meta: ${it.fmt(it.target)}` : (it.hint || 'Sem meta no recorte')}</p>
+          ${hasT ? `
+            <div class="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden mt-2">
+              <div class="data-bar-fill ${barCls} h-1.5 rounded-full" style="width: ${barW}%"></div>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderSalesPmtCampaigns(pmtSlice, actPmt, canShowPmt) {
+    const sec = document.getElementById('salesPmtCampaignSection');
+    if (!sec) return;
+
+    const isDaily = rawPayload?.granularity === 'DAY';
+    if (!canShowPmt || !isDaily || !pmtSlice || !pmtSlice.hasData || !actPmt) {
+      sec.classList.add('hidden');
+      return;
+    }
+
+    const campMap = {};
+    Object.entries(pmtSlice.byDate || {}).forEach(([d, pObj]) => {
+      if (!pmtSlice.coveredDates.has(d)) return;
+      const cName = pObj.campaign || 'Dia Regular';
+      if (!campMap[cName]) {
+        campMap[cName] = {
+          name: cName,
+          isEvent: !/^Semana \d+$/i.test(cName) && cName !== 'Dia Regular',
+          days: 0,
+          actualGmv: 0,
+          metaGmv: 0
+        };
+      }
+      campMap[cName].days += 1;
+      campMap[cName].metaGmv += pObj.gmv || 0;
+      campMap[cName].actualGmv += actPmt.byBucket[d]?.gmv || 0;
+    });
+
+    const list = Object.values(campMap)
+      .filter(c => c.metaGmv > 0 || c.actualGmv > 0)
+      .sort((a, b) => b.metaGmv - a.metaGmv);
+
+    if (!list.length) {
+      sec.classList.add('hidden');
+      return;
+    }
+    sec.classList.remove('hidden');
+
+    const totalMeta = list.reduce((acc, c) => acc + c.metaGmv, 0);
+    const eventsMeta = list.filter(c => c.isEvent).reduce((acc, c) => acc + c.metaGmv, 0);
+    const eventsAct = list.filter(c => c.isEvent).reduce((acc, c) => acc + c.actualGmv, 0);
+    const evShare = totalMeta > 0 ? (eventsMeta / totalMeta) * 100 : 0;
+    const evAttain = eventsMeta > 0 ? (eventsAct / eventsMeta) * 100 : 0;
+
+    document.getElementById('salesPmtEventsMixBadge').textContent = eventsMeta > 0
+      ? `Eventos: ${fmtPct(evShare, 1)} da meta • Ating. Eventos: ${fmtPct(evAttain, 1)}`
+      : `${fmtInt(list.length)} ciclos no período`;
+
+    document.getElementById('salesPmtCampaignHint').textContent =
+      `Base fechada ${fmtBrDayMonth(pmtSlice.range.startDate)} a ${fmtBrDayMonth(pmtSlice.range.endDate)} (${pmtSlice.coveredDates.size}d • Líq. Cancelados)`;
+
+    syncChart('salesPmtCampaign', 'salesPmtCampaignChart', {
+      type: 'bar',
+      data: {
+        labels: list.map(c => c.name),
+        datasets: [
+          {
+            label: 'GMV Realizado (D-1)',
+            data: list.map(c => Number(c.actualGmv.toFixed(2))),
+            backgroundColor: '#2563eb',
+            borderRadius: 4
+          },
+          {
+            label: 'Meta PMT (D-1)',
+            data: list.map(c => Number(c.metaGmv.toFixed(2))),
+            backgroundColor: 'rgba(245, 158, 11, 0.72)',
+            borderRadius: 4
+          }
+        ]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } },
+          tooltip: {
+            callbacks: {
+              afterBody: (items) => {
+                if (!items.length) return '';
+                const item = list[items[0].dataIndex];
+                const pct = item.metaGmv > 0 ? (item.actualGmv / item.metaGmv) * 100 : 0;
+                return `Atingimento: ${fmtPct(pct, 1)} (${item.days} dias fechados)`;
+              }
+            }
+          }
+        }
+      }
+    });
+
+    document.getElementById('salesPmtCampaignBody').innerHTML = list.map(c => {
+      const pct = c.metaGmv > 0 ? (c.actualGmv / c.metaGmv) * 100 : 0;
+      const gap = c.actualGmv - c.metaGmv;
+      const pillCls = pct >= 100
+        ? 'bg-emerald-50 text-emerald-700'
+        : (pct >= 85 ? 'bg-amber-50 text-amber-700' : 'bg-rose-50 text-rose-700');
+      const tagBadge = c.isEvent
+        ? '<span class="ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">Evento</span>'
+        : '';
+      return `
+        <tr class="hover:bg-slate-50 transition">
+          <td class="py-2 pr-2 font-semibold text-slate-800 whitespace-nowrap">${escHtml(c.name)}${tagBadge}</td>
+          <td class="py-2 px-2 text-right text-slate-500">${fmtInt(c.days)}d</td>
+          <td class="py-2 px-2 text-right font-bold text-slate-900">${fmtBRL(c.actualGmv)}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${fmtBRL(c.metaGmv)}</td>
+          <td class="py-2 px-2 text-right"><span class="px-1.5 py-0.5 rounded font-bold ${pillCls}">${fmtPct(pct, 1)}</span></td>
+          <td class="py-2 pl-2 text-right font-semibold ${gap >= 0 ? 'text-emerald-600' : 'text-rose-600'}">${gap >= 0 ? '+' : ''}${fmtBRL(gap)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderStoreMatrix(pmtSlice, actPmt, canShowPmt) {
+    const sellers = rawPayload.availableSellers || [];
+    const section = document.getElementById('storeComparisonSection');
+    if (sellers.length <= 1) {
+      section.classList.add('hidden');
+      return;
+    }
+    section.classList.remove('hidden');
+
+    const f = filterState;
+    const stats = {};
+    sellers.forEach(s => {
+      stats[s.id] = { id: s.id, name: s.name, sessions: 0, orders: 0, gmv: 0, net: 0, captOrders: 0, procOrders: 0 };
+    });
+
+    (rawPayload.trafficCube || []).forEach(r => {
+      const sellerId = r[TRF_IDX.SELLER];
+      if ((!f.date || r[TRF_IDX.BUCKET] === f.date) && (!f.acqChannel || r[TRF_IDX.ACQ_CHANNEL] === f.acqChannel) && (!f.device || r[TRF_IDX.DEVICE] === f.device) && stats[sellerId]) {
+        stats[sellerId].sessions += r[TRF_IDX.SESSIONS];
+      }
+    });
+
+    const matchOrderSlice = (r) => {
+      const subCh = r[ORD_IDX.SUB_CHANNEL] || r[ORD_IDX.CHANNEL];
+      return (
+        (f.step === 'ALL' || r[ORD_IDX.STEP] === f.step) &&
+        (!f.date || r[ORD_IDX.BUCKET] === f.date) &&
+        (!f.uf || r[ORD_IDX.UF] === f.uf) &&
+        (!f.salesChannel || r[ORD_IDX.CHANNEL] === f.salesChannel) &&
+        (!f.subChannel || subCh === f.subChannel) &&
+        stats[r[ORD_IDX.SELLER]]
+      );
+    };
+
+    (rawPayload.ordersCube || []).forEach(r => { if (matchOrderSlice(r)) stats[r[ORD_IDX.SELLER]].captOrders += r[ORD_IDX.ORDERS]; });
+    (rawPayload.ordersProcCube || []).forEach(r => { if (matchOrderSlice(r)) stats[r[ORD_IDX.SELLER]].procOrders += r[ORD_IDX.ORDERS]; });
+
+    let maxGmv = 0;
+    let totalGroupGmv = 0;
+    getActiveOrdersCube().forEach(r => {
+      if (matchOrderSlice(r)) {
+        const st = stats[r[ORD_IDX.SELLER]];
+        st.orders += r[ORD_IDX.ORDERS];
+        st.gmv += r[ORD_IDX.GMV];
+        st.net += r[ORD_IDX.NET];
+        totalGroupGmv += r[ORD_IDX.GMV];
+      }
+    });
+
+    const hasProcData = (rawPayload.ordersProcCube || []).length > 0;
+    const pmtBySeller = (canShowPmt && pmtSlice && pmtSlice.hasData) ? pmtSlice.bySeller : {};
+    const actBySeller = (canShowPmt && actPmt) ? actPmt.bySeller : {};
+
+    const list = Object.values(stats).map(s => {
+      s.conv = s.sessions > 0 ? (s.orders / s.sessions) * 100 : 0;
+      s.approval = (hasProcData && s.captOrders > 0) ? (s.procOrders / s.captOrders) * 100 : 0;
+      s.metaGmv = pmtBySeller[s.id] ? pmtBySeller[s.id].gmv : 0;
+      s.actGmvClosed = actBySeller[s.id] ? actBySeller[s.id].gmv : 0;
+      s.metaAttain = s.metaGmv > 0 ? (s.actGmvClosed / s.metaGmv) * 100 : 0;
+      if (s.gmv > maxGmv) maxGmv = s.gmv;
+      return s;
+    });
+
+    const { key, dir } = sortConfig.stores;
+    list.sort((a, b) => compareSortValues(a, b, key, dir));
+
+    document.getElementById('storeComparisonBody').innerHTML = list.map(s => {
+      const isSelected = f.seller === s.id;
+      const isDimmed = f.seller !== 'ALL' && !isSelected;
+      const share = totalGroupGmv > 0 ? (s.gmv / totalGroupGmv) * 100 : 0;
+      const barWidth = maxGmv > 0 ? Math.max(2, (s.gmv / maxGmv) * 100) : 0;
+      const label = s.name && s.name !== s.id
+        ? `${escHtml(s.name)} <span class="text-xs text-slate-400">(${escHtml(s.id)})</span>`
+        : escHtml(s.id);
+      const apprText = (hasProcData && s.captOrders > 0) ? fmtPct(s.approval, 1) : '-';
+
+      return `
+        <tr onclick="toggleFilter('seller', '${escJs(s.id)}')"
+            class="cursor-pointer transition duration-200 ${isSelected ? 'bg-blue-50/90 ring-1 ring-inset ring-blue-300' : 'hover:bg-slate-50'} ${isDimmed ? 'opacity-40 hover:opacity-80' : ''}">
+          <td class="py-2.5 pr-3 font-semibold text-blue-700">${label}</td>
+          <td class="py-2.5 px-3 text-right text-slate-600">${fmtInt(s.sessions)}</td>
+          <td class="py-2.5 px-3 text-right font-medium text-slate-700">${fmtInt(s.orders)}</td>
+          <td class="py-2.5 px-3 text-right font-medium text-indigo-600">${fmtPct(s.conv, 2)}</td>
+          <td class="py-2.5 px-3 text-right text-xs font-semibold text-slate-600">${apprText}</td>
+          <td class="py-2.5 px-3 text-right font-bold text-slate-800">${fmtBRL(s.gmv)}</td>
+          <td class="py-2.5 px-3 text-right text-slate-500" title="Realizado fechado D-1 líq. canc.: ${fmtBRL(s.actGmvClosed)}">${s.metaGmv > 0 ? fmtBRL(s.metaGmv) : '-'}</td>
+          <td class="py-2.5 px-3 text-right">
+            ${s.metaGmv > 0
+              ? `<span class="px-1.5 py-0.5 rounded text-xs font-bold ${s.metaAttain >= 100 ? 'bg-emerald-50 text-emerald-700' : (s.metaAttain >= 80 ? 'bg-amber-50 text-amber-700' : 'bg-rose-50 text-rose-700')}">${fmtPct(s.metaAttain, 1)}</span>`
+              : '<span class="text-slate-400">-</span>'}
+          </td>
+          <td class="py-2.5 px-3">
+            <div class="flex items-center gap-2">
+              <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                <div class="data-bar-fill bg-blue-600 h-2 rounded-full" style="width: ${barWidth}%"></div>
+              </div>
+              <span class="text-xs text-slate-500 w-11 text-right">${fmtPct(share, 0)}</span>
+            </div>
+          </td>
+          <td class="py-2.5 pl-3 text-right font-semibold text-emerald-600">${fmtBRL(s.net)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderDailyChart(salesByDate, pmtSlice, canShowPmt) {
+    const dates = Object.keys(salesByDate).sort();
+    const displayLabels = formatSeriesLabels(dates);
+    const selDate = filterState.date;
+    const modeName = orderViewMode === 'PROC' ? 'Processado' : 'Captado';
+    const hasPartial = dates.some(isPartialBucket);
+
+    document.getElementById('dailyChartHint').textContent = selDate
+      ? `Período isolado: ${selDate} (clique novamente para mostrar todos)`
+      : `Regime ${modeName}${hasPartial ? ' • (*) dia atual parcial tracejado' : ''} - clique em um ponto para filtrar`;
+
+    const pmtDaily = (canShowPmt && typeof aggregatePmtSlice === 'function')
+      ? aggregatePmtSlice(filterState, { allowToday: true })
+      : null;
+
+    let datasets = [];
+    if (dailyMetricMode === 'gmv') {
+      datasets = [
+        {
+          type: 'line',
+          label: `GMV ${modeName} (R$)`,
+          data: dates.map(d => salesByDate[d].gmv),
+          borderColor: '#2563eb',
+          backgroundColor: 'rgba(37, 99, 235, 0.12)',
+          segment: buildPartialLineSegment(dates),
+          pointStyle: dates.map(d => isPartialBucket(d) ? 'rectRot' : 'circle'),
+          pointRadius: dates.map(d => (selDate && d === selDate) ? 8 : (isPartialBucket(d) ? 6 : 3.5)),
+          pointBackgroundColor: dates.map(d => isPartialBucket(d) ? '#ffffff' : ((!selDate || d === selDate) ? '#2563eb' : 'rgba(37,99,235,0.25)')),
+          pointBorderWidth: dates.map(d => isPartialBucket(d) ? 2.5 : 1),
+          fill: true,
+          tension: 0.32
+        },
+        {
+          type: 'line',
+          label: 'Receita Líquida (R$)',
+          data: dates.map(d => salesByDate[d].net),
+          borderColor: '#059669',
+          backgroundColor: 'transparent',
+          borderDash: [4, 4],
+          pointRadius: dates.map(d => (selDate && d === selDate) ? 7 : 2.5),
+          tension: 0.32
+        }
+      ];
+      if (pmtDaily && pmtDaily.kpis.gmv > 0) {
+        datasets.push({
+          type: 'line',
+          label: `Meta PMT ${modeName} (R$)`,
+          data: dates.map(d => pmtDaily.byBucket[d]?.gmv || null),
+          borderColor: '#f59e0b',
+          backgroundColor: 'transparent',
+          borderDash: [5, 4],
+          borderWidth: 2,
+          pointRadius: 2,
+          tension: 0.2
+        });
+      }
+    } else if (dailyMetricMode === 'orders') {
+      datasets = [{
+        type: 'bar',
+        label: `Subpedidos (${modeName}s)`,
+        data: dates.map(d => salesByDate[d].orders),
+        backgroundColor: dates.map(d => {
+          if (selDate && d !== selDate) return 'rgba(59, 130, 246, 0.18)';
+          return isPartialBucket(d) ? 'rgba(59, 130, 246, 0.42)' : '#3b82f6';
+        }),
+        borderColor: dates.map(d => isPartialBucket(d) ? '#2563eb' : 'transparent'),
+        borderWidth: dates.map(d => isPartialBucket(d) ? 1.5 : 0),
+        borderRadius: 5
+      }];
+      if (pmtDaily && pmtDaily.kpis.orders > 0) {
+        datasets.push({
+          type: 'line',
+          label: 'Meta PMT Pedidos',
+          data: dates.map(d => pmtDaily.byBucket[d]?.orders || null),
+          borderColor: '#f59e0b',
+          backgroundColor: 'transparent',
+          borderDash: [5, 4],
+          borderWidth: 2,
+          pointRadius: 2,
+          tension: 0.2
+        });
+      }
+    } else {
+      datasets = [{
+        type: 'line',
+        label: '% Desconto Médio',
+        data: dates.map(d => salesByDate[d].gmv > 0 ? Number(((salesByDate[d].discount / salesByDate[d].gmv) * 100).toFixed(2)) : 0),
+        borderColor: '#d97706',
+        backgroundColor: 'rgba(217, 119, 6, 0.14)',
+        segment: buildPartialLineSegment(dates),
+        pointRadius: dates.map(d => (!selDate ? 4 : (d === selDate ? 8 : 2.5))),
+        fill: true,
+        tension: 0.3
+      }];
+    }
+
+    syncChart('daily', 'dailyChart', {
+      type: 'bar',
+      data: { labels: displayLabels, datasets: datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('date', dates[els[0].index]); },
+        plugins: {
+          tooltip: {
+            callbacks: {
+              footer: (items) => partialTooltipFooter(items, dates)
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function renderStepChart(byStep) {
+    const labels = Object.keys(byStep).sort((a, b) => byStep[b] - byStep[a]);
+    const values = labels.map(l => byStep[l]);
+    const total = values.reduce((acc, v) => acc + v, 0);
+    const selStep = filterState.step;
+
+    syncChart('step', 'stepChart', {
+      type: 'doughnut',
+      data: {
+        labels: labels,
+        datasets: [{
+          data: values,
+          backgroundColor: labels.map(l => {
+            const base = STEP_COLORS[l] || '#64748b';
+            return (selStep === 'ALL' || selStep === l) ? base : hexToRgba(base, 0.22);
+          }),
+          offset: labels.map(l => (selStep !== 'ALL' && selStep === l) ? 14 : 0),
+          borderWidth: 2,
+          borderColor: (document.documentElement.getAttribute('data-theme') === 'dark') ? '#111c32' : '#ffffff'
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: '62%',
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('step', labels[els[0].index]); },
+        plugins: {
+          legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => ` ${ctx.label}: ${fmtInt(ctx.raw)} pedidos (${total > 0 ? ((ctx.raw / total) * 100).toFixed(1) : 0}%)`
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function renderUfChartAndPills(byState) {
+    const entries = Object.entries(byState).sort((a, b) => b[1].gmv - a[1].gmv).slice(0, 10);
+    const labels = entries.map(e => e[0]);
+    const selUf = filterState.uf;
+
+    syncChart('uf', 'ufChart', {
+      type: 'bar',
+      data: {
+        labels: labels,
+        datasets: [{
+          label: 'GMV (R$)',
+          data: entries.map(e => e[1].gmv),
+          backgroundColor: labels.map(uf => (!selUf || selUf === uf) ? '#2563eb' : 'rgba(37, 99, 235, 0.20)'),
+          borderRadius: 5
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('uf', labels[els[0].index]); },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                const ufObj = entries[ctx.dataIndex][1];
+                return ` GMV: ${fmtBRL(ufObj.gmv)} | ${fmtInt(ufObj.orders)} pedidos | Ticket: ${fmtBRL(ufObj.orders > 0 ? ufObj.gmv / ufObj.orders : 0)}`;
+              }
+            }
+          }
+        }
+      }
+    });
+
+    const topTicketUfs = Object.entries(byState)
+      .filter(([, v]) => v.orders >= 5)
+      .map(([uf, v]) => ({ uf, ticket: v.gmv / v.orders }))
+      .sort((a, b) => b.ticket - a.ticket)
+      .slice(0, 6);
+
+    document.getElementById('ufTicketPills').innerHTML = topTicketUfs.map(item => `
+      <button type="button" onclick="toggleFilter('uf', '${escJs(item.uf)}')"
+              class="px-2.5 py-1 rounded-lg text-xs font-medium border transition ${selUf === item.uf ? 'bg-blue-600 text-white border-blue-600' : 'bg-slate-50 hover:bg-blue-50 text-slate-700 border-slate-200'}">
+        <strong>${escHtml(item.uf)}</strong>: ${fmtBRL(item.ticket)}
+      </button>
+    `).join('');
+  }
+
+  function renderChannelTable(channelMap, drillSubChannels, pmtSlice, actPmt, canShowPmt) {
+    const tbody = document.getElementById('channelTableBody');
+    const isMacro = channelGranularity === 'MACRO';
+    const filterKey = isMacro ? 'salesChannel' : 'subChannel';
+    const activeVal = filterState[filterKey];
+    const pmtByCh = (isMacro && canShowPmt && pmtSlice && pmtSlice.hasData) ? pmtSlice.byChannel : {};
+    const actByCh = (isMacro && canShowPmt && actPmt) ? actPmt.byChannel : {};
+
+    const entries = Object.entries(channelMap).sort((a, b) => b[1].gmv - a[1].gmv);
+    if (!entries.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="py-4 text-center text-slate-400">Sem vendas no período.</td></tr>';
+    } else {
+      const totalGmv = entries.reduce((acc, [, v]) => acc + v.gmv, 0);
+      const maxGmv = entries[0][1].gmv || 1;
+
+      tbody.innerHTML = entries.slice(0, 12).map(([ch, v]) => {
+        const isSelected = activeVal === ch;
+        const isDimmed = activeVal && !isSelected;
+        const share = totalGmv > 0 ? (v.gmv / totalGmv) * 100 : 0;
+        const barW = Math.max(3, (v.gmv / maxGmv) * 100);
+        const metaCh = pmtByCh[ch] ? pmtByCh[ch].gmv : 0;
+        const actCh = actByCh[ch] ? actByCh[ch].gmv : 0;
+        const pctMeta = metaCh > 0 ? (actCh / metaCh) * 100 : 0;
+        const pctCls = pctMeta >= 100
+          ? 'bg-emerald-50 text-emerald-700'
+          : (pctMeta >= 80 ? 'bg-amber-50 text-amber-700' : 'bg-rose-50 text-rose-700');
+
+        return `
+          <tr onclick="toggleFilter('${filterKey}', '${escJs(ch)}')"
+              class="cursor-pointer transition ${isSelected ? 'bg-blue-50 ring-1 ring-inset ring-blue-300' : 'hover:bg-slate-50'} ${isDimmed ? 'opacity-40' : ''}">
+            <td class="py-2 pr-2 font-medium text-slate-800">${escHtml(ch)}</td>
+            <td class="py-2 px-2 text-right text-slate-600">${fmtInt(v.orders)}</td>
+            <td class="py-2 px-2 text-right font-semibold text-slate-800">${fmtBRL(v.gmv)}</td>
+            <td class="py-2 px-2 text-right text-xs text-slate-500" title="Realizado D-1 líq. canc.: ${fmtBRL(actCh)}">${metaCh > 0 ? fmtBRL(metaCh) : '-'}</td>
+            <td class="py-2 px-2 text-right">
+              ${metaCh > 0 ? `<span class="px-1.5 py-0.5 rounded text-[11px] font-bold ${pctCls}">${fmtPct(pctMeta, 0)}</span>` : '<span class="text-slate-400 text-xs">-</span>'}
+            </td>
+            <td class="py-2 pl-2">
+              <div class="flex items-center gap-1.5">
+                <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden" title="${fmtPct(share)}">
+                  <div class="data-bar-fill bg-emerald-500 h-2 rounded-full" style="width: ${barW}%"></div>
+                </div>
+                <span class="text-[11px] text-slate-500 w-8 text-right">${fmtPct(share, 0)}</span>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    const drillBox = document.getElementById('subChannelDrillBox');
+    const drillEntries = Object.entries(drillSubChannels || {}).sort((a, b) => b[1].gmv - a[1].gmv);
+    if (channelGranularity === 'MACRO' && filterState.salesChannel && drillEntries.length > 1) {
+      document.getElementById('subChannelDrillTitle').textContent = `Abertura de Subcanais: ${filterState.salesChannel}`;
+      document.getElementById('subChannelPills').innerHTML = drillEntries.map(([sub, v]) => `
+        <button type="button" onclick="toggleFilter('subChannel', '${escJs(sub)}')"
+                class="px-2.5 py-1 rounded-lg text-xs font-medium border transition ${filterState.subChannel === sub ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-indigo-50/60 hover:bg-indigo-100 text-indigo-900 border-indigo-200'}">
+          <strong>${escHtml(sub)}</strong>: ${fmtInt(v.orders)} ped. (${fmtBRL(v.gmv)})
+        </button>
+      `).join('');
+      drillBox.classList.remove('hidden');
+    } else {
+      drillBox.classList.add('hidden');
+    }
+  }
+
+  function renderApoloSalesSection() {
+    const f = filterState;
+    const scCube = rawPayload.salesCatCube || [];
+    const rawSkus = rawPayload.topSoldSkus || [];
+    const query = (document.getElementById('soldSkuSearch')?.value || '').trim().toLowerCase();
+
+    const byCatSales = {};
+    for (let i = 0; i < scCube.length; i++) {
+      const r = scCube[i];
+      if (
+        (f.seller === 'ALL' || r[SCAT_IDX.SELLER] === f.seller) &&
+        (!f.date || r[SCAT_IDX.BUCKET] === f.date) &&
+        (!f.salesChannel || r[SCAT_IDX.CHANNEL] === f.salesChannel) &&
+        (!f.subChannel || r[SCAT_IDX.SUB_CHANNEL] === f.subChannel) &&
+        (!f.uf || r[SCAT_IDX.UF] === f.uf)
+      ) {
+        const cat = r[SCAT_IDX.CATEGORY] || 'Sem Categoria';
+        if (!byCatSales[cat]) byCatSales[cat] = { orders: 0, units: 0, valorVenda: 0 };
+        byCatSales[cat].orders += r[SCAT_IDX.ORDERS];
+        byCatSales[cat].units += r[SCAT_IDX.UNITS];
+        byCatSales[cat].valorVenda += r[SCAT_IDX.VALOR_VENDA];
+      }
+    }
+
+    const topSalesCats = Object.entries(byCatSales).sort((a, b) => b[1].valorVenda - a[1].valorVenda).slice(0, 10);
+    const catLabels = topSalesCats.map(e => e[0]);
+
+    syncChart('salesCat', 'salesCatChart', {
+      type: 'bar',
+      data: {
+        labels: catLabels,
+        datasets: [{
+          label: 'Valor de Venda Processado (R$)',
+          data: topSalesCats.map(e => Number(e[1].valorVenda.toFixed(2))),
+          backgroundColor: catLabels.map(c => (!f.category || f.category === c) ? '#059669' : 'rgba(5, 150, 105, 0.20)'),
+          borderRadius: 5
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('category', catLabels[els[0].index]); },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                const item = topSalesCats[ctx.dataIndex][1];
+                return ` Venda: ${fmtBRL(item.valorVenda)} | ${fmtInt(item.units)} itens | ${fmtInt(item.orders)} pedidos`;
+              }
+            }
+          }
+        }
+      }
+    });
+
+    const skuAggMap = {};
+    for (let i = 0; i < rawSkus.length; i++) {
+      const s = rawSkus[i];
+      const matchesSearch = !query ||
+        (s.sku && s.sku.toLowerCase().includes(query)) ||
+        (s.product_title && s.product_title.toLowerCase().includes(query)) ||
+        (s.category_name && s.category_name.toLowerCase().includes(query)) ||
+        (s.sales_channel && s.sales_channel.toLowerCase().includes(query)) ||
+        (s.sub_channel && s.sub_channel.toLowerCase().includes(query));
+
+      if (
+        (f.seller === 'ALL' || s.seller_id === f.seller) &&
+        (!f.salesChannel || s.sales_channel === f.salesChannel) &&
+        (!f.subChannel || s.sub_channel === f.subChannel) &&
+        (!f.category || s.category_name === f.category) &&
+        matchesSearch
+      ) {
+        const key = `${s.seller_id}|${s.sku}`;
+        if (!skuAggMap[key]) {
+          skuAggMap[key] = {
+            seller_id: s.seller_id, sku: s.sku, product_title: s.product_title,
+            category_name: s.category_name, orders: 0, units: 0, gmv_item: 0, valor_venda: 0, chWeights: {}
+          };
+        }
+        const target = skuAggMap[key];
+        target.orders += s.orders || 0;
+        target.units += s.units || 0;
+        target.gmv_item += s.gmv_item || 0;
+        target.valor_venda += s.valor_venda || 0;
+        const chName = f.salesChannel ? (s.sub_channel || s.sales_channel) : s.sales_channel;
+        target.chWeights[chName] = (target.chWeights[chName] || 0) + (s.valor_venda || 0);
+      }
+    }
+
+    const skuList = Object.values(skuAggMap).map(item => {
+      const topCh = Object.entries(item.chWeights).sort((a, b) => b[1] - a[1])[0];
+      item.top_channel = topCh ? topCh[0] : 'Outros';
+      return item;
+    });
+
+    const { key, dir } = sortConfig.soldSkus;
+    skuList.sort((a, b) => compareSortValues(a, b, key, dir));
+
+    const tbody = document.getElementById('topSoldSkusBody');
+    if (!skuList.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="py-6 text-center text-slate-400">Nenhum SKU vendido encontrado para os filtros selecionados.</td></tr>';
+    } else {
+      tbody.innerHTML = skuList.slice(0, 20).map(s => {
+        const isCatSel = f.category === s.category_name;
+        const chBadge = s.top_channel === 'Orgânico'
+          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+          : (s.top_channel.startsWith('Mídia') ? 'bg-blue-50 text-blue-700 border-blue-200' : 'bg-indigo-50 text-indigo-700 border-indigo-200');
+
+        return `
+          <tr onclick="toggleFilter('category', '${escJs(s.category_name)}')"
+              title="Categoria: ${escHtml(s.category_name)} (clique na linha para filtrar categoria ou no SKU para abrir o anúncio)"
+              class="cursor-pointer transition ${isCatSel ? 'bg-emerald-50/70 ring-1 ring-inset ring-emerald-300' : 'hover:bg-slate-50'}">
+            <td class="py-2 pr-2 text-xs font-medium text-slate-500">${escHtml(s.seller_id)}</td>
+            <td class="py-2 px-2">${renderSkuLink(s.sku)}</td>
+            <td class="py-2 px-2 font-medium text-slate-800 max-w-[210px] truncate" title="${escHtml(s.product_title)}">${escHtml(s.product_title)}</td>
+            <td class="py-2 px-2"><span class="px-2 py-0.5 rounded-md text-[11px] font-semibold border ${chBadge}">${escHtml(s.top_channel)}</span></td>
+            <td class="py-2 px-2 text-right text-slate-600">${fmtInt(s.orders)}</td>
+            <td class="py-2 px-2 text-right font-semibold text-slate-800">${fmtInt(s.units)}</td>
+            <td class="py-2 pl-2 text-right font-bold text-emerald-600">${fmtBRL(s.valor_venda)}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+  }
+
+  // =========================================================================
+  // 6. GRÁFICOS DA ABA 2 (TRÁFEGO & CONVERSÃO)
+  // =========================================================================
+  function renderTrafficCharts(salesByDate, sessionsByDate, byAcqChannel, byDevice) {
+    const allDates = Array.from(new Set([...Object.keys(salesByDate), ...Object.keys(sessionsByDate)])).sort();
+    const displayLabels = formatSeriesLabels(allDates);
+    const selDate = filterState.date;
+    const convLabel = orderViewMode === 'PROC' ? 'Taxa de Conversão Processada (%)' : 'Taxa de Conversão Captada (%)';
+
+    syncChart('funnelDaily', 'funnelDailyChart', {
+      type: 'bar',
+      data: {
+        labels: displayLabels,
+        datasets: [
+          {
+            type: 'bar',
+            label: 'Sessões (Visitas)',
+            data: allDates.map(d => sessionsByDate[d] || 0),
+            backgroundColor: allDates.map(d => {
+              if (selDate && selDate !== d) return 'rgba(59, 130, 246, 0.18)';
+              return isPartialBucket(d) ? 'rgba(59, 130, 246, 0.42)' : 'rgba(59, 130, 246, 0.78)';
+            }),
+            borderRadius: 4,
+            yAxisID: 'y'
+          },
+          {
+            type: 'line',
+            label: convLabel,
+            data: allDates.map(d => {
+              const s = sessionsByDate[d] || 0;
+              const o = salesByDate[d] ? salesByDate[d].orders : 0;
+              return s > 0 ? Number(((o / s) * 100).toFixed(2)) : 0;
+            }),
+            borderColor: '#4f46e5',
+            backgroundColor: '#4f46e5',
+            segment: buildPartialLineSegment(allDates),
+            pointRadius: allDates.map(d => (selDate && selDate === d) ? 7 : 3),
+            tension: 0.3,
+            yAxisID: 'y1'
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('date', allDates[els[0].index]); },
+        plugins: { tooltip: { callbacks: { footer: (items) => partialTooltipFooter(items, allDates) } } },
+        scales: {
+          y: { type: 'linear', position: 'left', title: { display: true, text: 'Sessões' } },
+          y1: { type: 'linear', position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Conversão (%)' } }
+        }
+      }
+    });
+
+    const acqSorted = Object.entries(byAcqChannel).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const acqLabels = acqSorted.map(i => i[0]);
+    const selAcq = filterState.acqChannel;
+
+    syncChart('acq', 'acqChannelChart', {
+      type: 'bar',
+      data: {
+        labels: acqLabels,
+        datasets: [{
+          label: 'Sessões',
+          data: acqSorted.map(i => i[1]),
+          backgroundColor: acqLabels.map(l => (!selAcq || selAcq === l) ? '#2563eb' : 'rgba(37, 99, 235, 0.20)'),
+          borderRadius: 5
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('acqChannel', acqLabels[els[0].index]); },
+        plugins: { legend: { display: false } }
+      }
+    });
+
+    const devLabels = Object.keys(byDevice).sort((a, b) => byDevice[b] - byDevice[a]);
+    const selDev = filterState.device;
+
+    syncChart('dev', 'deviceChart', {
+      type: 'doughnut',
+      data: {
+        labels: devLabels,
+        datasets: [{
+          data: devLabels.map(l => byDevice[l]),
+          backgroundColor: devLabels.map((l, idx) => {
+            const col = PALETTE[idx % PALETTE.length];
+            return (!selDev || selDev === l) ? col : hexToRgba(col, 0.22);
+          }),
+          offset: devLabels.map(l => (selDev && selDev === l) ? 14 : 0),
+          borderWidth: 2,
+          borderColor: (document.documentElement.getAttribute('data-theme') === 'dark') ? '#111c32' : '#ffffff'
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: '60%',
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('device', devLabels[els[0].index]); },
+        plugins: { legend: { position: 'bottom' } }
+      }
+    });
+  }
+</script>

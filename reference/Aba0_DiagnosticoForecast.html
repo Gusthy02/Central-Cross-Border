@@ -1,0 +1,343 @@
+<section id="tab_cbt" role="tabpanel" aria-labelledby="tabBtn_cbt" class="space-y-5">
+
+  <!-- 1. RADAR EXECUTIVO & AÇÕES RÁPIDAS (BRIEFING + SIMULADOR RECOLHÍVEL) -->
+  <section aria-label="Diagnóstico automático do setor Cross Border" class="panel-card !py-3.5 !px-4">
+    <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 mb-2.5">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="inline-flex items-center justify-center w-5 h-5 rounded-md bg-blue-50 text-[#0086ff] text-xs font-bold border border-blue-200">!</span>
+        <h2 class="panel-title">Radar Executivo &amp; Diagnóstico Automático</h2>
+        <span class="text-xs text-slate-400 hidden sm:inline">• Anomalias, gargalos e oportunidades no recorte atual</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" id="btnToggleWhatIf" onclick="toggleCbtWhatIfDrawer()" aria-expanded="false" aria-controls="cbtWhatIfDrawer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 transition">
+          <svg class="w-3.5 h-3.5 text-[#0086ff]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          <span id="btnToggleWhatIfLabel">Simular Cenários ▾</span>
+        </button>
+        <button type="button" id="btnCopyBriefing" onclick="copyCbtMorningBriefing()" title="Copiar resumo executivo pronto para Slack, Google Chat ou e-mail" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0086ff] hover:bg-[#006fd6] active:scale-95 text-white shadow-sm transition">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          <span id="btnCopyBriefingLabel">Copiar Briefing Matinal</span>
+        </button>
+      </div>
+    </div>
+    <div id="cbtAlertsContainer" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5"></div>
+  </section>
+
+  <!-- 2. KPIs DE PROJEÇÃO, FECHAMENTO DO MÊS E RISCO OPERACIONAL (HIERARQUIA UNIFORME) -->
+  <section aria-label="Indicadores de projeção e diagnóstico" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+    <article class="kpi-card kpi-card-base animate-enter delay-1 border-t-[#0086ff]">
+      <p class="kpi-label">Fechamento Mês (Est.)</p>
+      <p class="kpi-value text-[#0086ff]" id="cbtKpiMtdForecast">R$ 0,00</p>
+      <p class="kpi-sub" id="cbtKpiMtdSub">MTD: R$ 0,00 + Rest.: R$ 0,00</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-2 border-t-[#0086ff]">
+      <p class="kpi-label">GMV Projetado (14d)</p>
+      <p class="kpi-value text-slate-900" id="cbtKpiNext14Gmv">R$ 0,00</p>
+      <p class="kpi-sub" id="cbtKpiNext14GmvSub">Banda: R$ 0 – R$ 0</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-3 border-t-slate-300">
+      <p class="kpi-label">Pedidos Projetados (14d)</p>
+      <p class="kpi-value text-slate-900" id="cbtKpiNext14Orders">0</p>
+      <p class="kpi-sub" id="cbtKpiNext14OrdersSub">0 sessões est. • Conv. 0,00%</p>
+    </article>
+
+    <article role="button" tabindex="0" onclick="switchTab('catalog')" class="kpi-card kpi-card-base cursor-pointer animate-enter delay-4 border-t-amber-400">
+      <p class="kpi-label">GMV Perdido Ruptura ↗</p>
+      <p class="kpi-value text-amber-600" id="cbtKpiLostRupture">R$ 0,00</p>
+      <p class="kpi-sub" id="cbtKpiLostRuptureSub">0 SKUs críticos (estoque ≤ 3)</p>
+    </article>
+
+    <article role="button" tabindex="0" onclick="switchTab('sla')" class="kpi-card kpi-card-base cursor-pointer animate-enter delay-5 border-t-rose-400">
+      <p class="kpi-label">Risco Atraso (Pipeline) ↗</p>
+      <p class="kpi-value text-rose-600" id="cbtKpiSlaRisk">0</p>
+      <p class="kpi-sub" id="cbtKpiSlaRiskSub">0 atrasados + 0 vencem 48h</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-6 border-t-emerald-500">
+      <p class="kpi-label">Saúde Operacional CBT</p>
+      <p class="kpi-value text-emerald-700" id="cbtKpiSectorHealth">0,0%</p>
+      <p class="kpi-sub" id="cbtKpiSectorHealthSub">OTD: 0% • Aprov.: 0% • Canc.: 0%</p>
+    </article>
+  </section>
+
+  <!-- 2.5 BARRA EXECUTIVA UNIFICADA: META OFICIAL PMT + RENTABILIDADE MAGALU -->
+  <section aria-label="Resumo executivo de Meta PMT e Rentabilidade Magalu" class="panel-card !py-3 !px-4 space-y-2.5">
+    <!-- Linha A: Meta Oficial PMT -->
+    <div id="cbtMetaStrip" class="hidden pb-2.5 border-b border-slate-100 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5">
+      <div class="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
+        <div class="flex items-center gap-2">
+          <span class="inline-block w-2 h-2 rounded-full bg-[#0086ff]"></span>
+          <span class="font-bold uppercase tracking-wider text-slate-700">Meta PMT (<span id="cbtMetaMonthLabel">-</span>)</span>
+        </div>
+        <div>
+          <span class="text-slate-500">Meta Mês:</span>
+          <strong id="cbtMetaMonthVal" class="text-slate-900 ml-1 tabular-nums">R$ 0,00</strong>
+        </div>
+        <div>
+          <span class="text-slate-500">MTD vs. Meta:</span>
+          <strong id="cbtMetaMtdPct" class="text-slate-900 ml-1 tabular-nums">-</strong>
+          <span id="cbtMetaMtdRef" class="text-[11px] text-slate-400 ml-1 tabular-nums"></span>
+        </div>
+        <div>
+          <span class="text-slate-500">Projeção vs. Meta:</span>
+          <strong id="cbtMetaEstPct" class="text-blue-700 ml-1 tabular-nums">-</strong>
+          <span id="cbtMetaGapVal" class="text-[11px] text-slate-500 ml-1 tabular-nums"></span>
+        </div>
+        <div>
+          <span class="text-slate-500">Meta TR Líq.:</span>
+          <strong id="cbtMetaTrNet" class="text-emerald-700 ml-1 tabular-nums">-</strong>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 min-w-[200px] xl:w-56">
+        <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden border border-slate-200/70">
+          <div id="cbtMetaProgressBar" class="data-bar-fill bg-amber-500 h-2 rounded-full" style="width: 0%"></div>
+        </div>
+        <span id="cbtMetaProgressLabel" class="text-[11px] font-bold text-slate-700 w-12 text-right tabular-nums">0%</span>
+      </div>
+    </div>
+
+    <!-- Linha B: Take Rate & Rentabilidade Magalu -->
+    <div id="cbtTakeRateStrip" class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+      <div class="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
+        <div class="flex items-center gap-2">
+          <span class="inline-block w-2 h-2 rounded-full bg-emerald-500"></span>
+          <span class="font-bold uppercase tracking-wider text-slate-700">Rentabilidade Magalu</span>
+        </div>
+        <div>
+          <span class="text-slate-500">TR Bruto:</span>
+          <strong id="cbtStripTrGross" class="text-slate-900 ml-1 tabular-nums">-</strong>
+        </div>
+        <div>
+          <span class="text-slate-500">TR Líq. (pós-Rebate):</span>
+          <strong id="cbtStripTrNet" class="text-emerald-700 ml-1 tabular-nums">-</strong>
+        </div>
+        <div>
+          <span class="text-slate-500">Contribuição Líq.:</span>
+          <strong id="cbtStripContrib" class="text-emerald-700 ml-1 tabular-nums">R$ 0,00</strong>
+        </div>
+        <div>
+          <span class="text-slate-500">FX:</span>
+          <strong id="cbtStripFx" class="text-slate-800 ml-1 tabular-nums">-</strong>
+        </div>
+      </div>
+      <button type="button" onclick="switchTab('profit')" class="text-xs font-semibold text-[#0086ff] hover:underline shrink-0 self-start lg:self-auto">
+        Detalhes em Rentabilidade &amp; FX →
+      </button>
+    </div>
+  </section>
+
+  <!-- 3. GAVETA RECOLHÍVEL: SIMULADOR WHAT-IF DE CENÁRIOS E ALAVANCAS -->
+  <section id="cbtWhatIfDrawer" aria-label="Simulador de cenários What-If" class="hidden panel-card !py-3.5 !px-4 border-l-4 !border-l-[#0086ff]">
+    <div class="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
+      <div class="space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-bold uppercase tracking-wider text-[#0086ff]">Simulador What-If (14d &amp; Mês):</span>
+          <div role="group" class="segmented-group">
+            <button type="button" id="cbtSimScenario_CONS" onclick="applyCbtScenario('CONS')" class="px-2.5 py-1 text-xs font-semibold rounded-md text-slate-600 hover:text-slate-900 transition">Conservador</button>
+            <button type="button" id="cbtSimScenario_BASE" onclick="applyCbtScenario('BASE')" class="px-2.5 py-1 text-xs font-semibold rounded-md bg-blue-600 text-white shadow-sm transition">Base (Tendência)</button>
+            <button type="button" id="cbtSimScenario_OPT" onclick="applyCbtScenario('OPT')" class="px-2.5 py-1 text-xs font-semibold rounded-md text-slate-600 hover:text-slate-900 transition">Otimista</button>
+          </div>
+        </div>
+        <p id="cbtSimImpactBadge" class="text-xs text-slate-500">Cenário Base ativo (Holt-Winters amortecido + sazonalidade semanal/quinzenal).</p>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 flex-1 max-w-3xl">
+        <div>
+          <div class="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+            <span>Tráfego (Sessões)</span>
+            <span id="cbtSimTrafficVal" class="text-[#0086ff] font-mono">0%</span>
+          </div>
+          <input type="range" id="cbtSimTrafficSlider" min="-30" max="50" step="5" value="0" oninput="onCbtSliderInput()" class="w-full accent-[#0086ff] cursor-pointer">
+        </div>
+
+        <div>
+          <div class="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+            <span>Taxa de Conversão</span>
+            <span id="cbtSimConvVal" class="text-indigo-600 font-mono">0%</span>
+          </div>
+          <input type="range" id="cbtSimConvSlider" min="-30" max="50" step="5" value="0" oninput="onCbtSliderInput()" class="w-full accent-indigo-600 cursor-pointer">
+        </div>
+
+        <div>
+          <div class="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+            <span>Ticket Médio</span>
+            <span id="cbtSimTicketVal" class="text-emerald-600 font-mono">0%</span>
+          </div>
+          <input type="range" id="cbtSimTicketSlider" min="-20" max="30" step="5" value="0" oninput="onCbtSliderInput()" class="w-full accent-emerald-600 cursor-pointer">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. GRÁFICO DE PROJEÇÃO (ACIMA DA DOBRA) + WATERFALL DE DRIVERS DE GMV -->
+  <section aria-label="Curva de projeção e decomposição de variação" class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+    <article class="panel-card lg:col-span-8">
+      <header class="flex flex-wrap items-start justify-between gap-2 mb-3">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 id="cbtForecastChartTitle" class="panel-title">Histórico + Projeção (Próx. 14 Dias)</h2>
+            <span id="cbtForecastAccuracyBadge" class="hidden inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums">
+              Acurácia 14d: -
+            </span>
+          </div>
+          <p id="cbtForecastChartHint" class="panel-subtitle mt-0.5">Modelo Holt-Winters Amortecido • Outliers suavizados • Efeito Quinzena BR</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <div role="group" aria-label="Modo do gráfico de projeção" class="segmented-group text-xs">
+            <button type="button" id="cbtForecastView_daily" onclick="setCbtForecastView('daily')" class="px-2.5 py-1 rounded-md font-semibold bg-white text-blue-600 shadow-sm transition">Diário (14d)</button>
+            <button type="button" id="cbtForecastView_pacing" onclick="setCbtForecastView('pacing')" class="px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition">Pacing Mês</button>
+          </div>
+          <div role="group" aria-label="Métrica de projeção" class="segmented-group text-xs">
+            <button type="button" id="cbtForecastMetric_gmv" onclick="setCbtForecastMetric('gmv')" class="px-2.5 py-1 rounded-md font-semibold bg-white text-blue-600 shadow-sm transition">GMV</button>
+            <button type="button" id="cbtForecastMetric_orders" onclick="setCbtForecastMetric('orders')" class="px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition">Pedidos</button>
+            <button type="button" id="cbtForecastMetric_sessions" onclick="setCbtForecastMetric('sessions')" class="px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition">Sessões</button>
+            <button type="button" id="cbtForecastMetric_rebate" onclick="setCbtForecastMetric('rebate')" class="px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition">Rebate</button>
+          </div>
+        </div>
+      </header>
+      <div class="h-72">
+        <canvas id="cbtForecastChart"></canvas>
+      </div>
+    </article>
+
+    <article class="panel-card lg:col-span-4 flex flex-col justify-between">
+      <header class="mb-2">
+        <h2 class="panel-title">Árvore de Drivers: Variação de GMV</h2>
+        <p class="panel-subtitle">Decomposição LMDI (Período Atual vs. Anterior)</p>
+      </header>
+      <div class="h-60">
+        <canvas id="cbtBridgeChart"></canvas>
+      </div>
+      <p id="cbtBridgeSummary" class="text-xs text-slate-600 bg-slate-50 rounded-lg p-2.5 mt-2 border border-slate-100">
+        Selecione uma janela de até 90 dias para visualizar a decomposição vs. período anterior.
+      </p>
+    </article>
+  </section>
+
+  <!-- 4.5 PREDIÇÕES OPERACIONAIS: QUEIMA DE REBATE & PRESSÃO DE CANCELAMENTOS -->
+  <section aria-label="Predições operacionais de rebate e cancelamentos" class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+
+    <!-- A) PROJEÇÃO DE QUEIMA DE REBATE -->
+    <article class="panel-card flex flex-col justify-between space-y-4">
+      <header class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="panel-title">Projeção de Queima de Rebate (Subsídio Magalu)</h2>
+          <p class="panel-subtitle">Run-rate mensal estimado e vigência de campanhas ativas</p>
+        </div>
+        <button type="button" onclick="setCbtForecastMetric('rebate'); setCbtForecastView('pacing');" class="text-[11px] font-semibold text-[#0086ff] hover:underline">
+          Ver curva no gráfico →
+        </button>
+      </header>
+
+      <div class="grid grid-cols-3 gap-3">
+        <div class="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+          <p class="text-[11px] font-semibold text-slate-500">Rebate Est. Mês</p>
+          <p id="cbtPredRebateMtdEnd" class="text-base sm:text-lg font-bold text-emerald-700 mt-0.5 tabular-nums">R$ 0,00</p>
+          <p id="cbtPredRebateMtdSub" class="text-[11px] text-slate-500 mt-0.5">MTD: R$ 0,00</p>
+        </div>
+
+        <div class="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+          <p class="text-[11px] font-semibold text-slate-500">Próx. 14 Dias</p>
+          <p id="cbtPredRebate14d" class="text-base sm:text-lg font-bold text-slate-900 mt-0.5 tabular-nums">R$ 0,00</p>
+          <p id="cbtPredRebateShare" class="text-[11px] text-slate-500 mt-0.5">0,0% do GMV</p>
+        </div>
+
+        <div class="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+          <p class="text-[11px] font-semibold text-slate-500">Cobertura Magalu</p>
+          <p id="cbtPredRebateCov" class="text-base sm:text-lg font-bold text-[#0086ff] mt-0.5 tabular-nums">0,0%</p>
+          <p id="cbtPredRebateCampCnt" class="text-[11px] text-slate-500 mt-0.5">0 camp. ativas</p>
+        </div>
+      </div>
+
+      <div class="pt-2 border-t border-slate-100">
+        <div class="flex items-center justify-between mb-1.5">
+          <h3 class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Campanhas Ativas com Vencimento Próximo</h3>
+          <span id="cbtPredRebateExpHint" class="text-[11px] text-slate-400">Impacto na queima mensal</span>
+        </div>
+        <div id="cbtPredRebateExpiringList" class="space-y-1.5"></div>
+      </div>
+    </article>
+
+    <!-- B) PREDIÇÃO DE PRESSÃO DE CANCELAMENTOS (SLA -> GIBA) -->
+    <article class="panel-card flex flex-col justify-between space-y-4">
+      <header class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="panel-title">Predição de Cancelamentos pelo Backlog (SLA → Giba)</h2>
+          <p class="panel-subtitle">Estimativa de reembolsos iminentes com base no pipeline em atraso e 48h</p>
+        </div>
+        <button type="button" onclick="switchTab('cancel')" class="text-[11px] font-semibold text-[#0086ff] hover:underline">
+          Abrir Cancelamentos →
+        </button>
+      </header>
+
+      <div class="grid grid-cols-3 gap-3">
+        <div class="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+          <p class="text-[11px] font-semibold text-slate-500">Reembolsos Est.</p>
+          <p id="cbtPredCancelTickets" class="text-base sm:text-lg font-bold text-rose-600 mt-0.5 tabular-nums">0</p>
+          <p id="cbtPredCancelProbSub" class="text-[11px] text-slate-500 mt-0.5">Prob. atraso: 0%</p>
+        </div>
+
+        <div class="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+          <p class="text-[11px] font-semibold text-slate-500">GMV em Risco Est.</p>
+          <p id="cbtPredCancelGmv" class="text-base sm:text-lg font-bold text-slate-900 mt-0.5 tabular-nums">R$ 0,00</p>
+          <p id="cbtPredCancelGmvSub" class="text-[11px] text-slate-500 mt-0.5">Ticket médio: R$ 0</p>
+        </div>
+
+        <div class="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+          <p class="text-[11px] font-semibold text-slate-500">Pipeline Crítico</p>
+          <p id="cbtPredCancelPipeline" class="text-base sm:text-lg font-bold text-amber-600 mt-0.5 tabular-nums">0</p>
+          <p id="cbtPredCancelPipeSub" class="text-[11px] text-slate-500 mt-0.5">0 atras. • 0 em 48h</p>
+        </div>
+      </div>
+
+      <div class="pt-2 border-t border-slate-100">
+        <div class="flex items-center justify-between mb-1.5">
+          <h3 class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Top Sellers com Maior Risco de Estorno</h3>
+          <span class="text-[11px] text-slate-400">Clique para isolar o seller</span>
+        </div>
+        <div id="cbtPredCancelSellersList" class="space-y-1.5"></div>
+      </div>
+    </article>
+
+  </section>
+
+  <!-- 5. MATRIZ HEATMAP DE DIAGNÓSTICO COMPLETO POR SELLER_ID -->
+  <section aria-labelledby="cbtMatrixTitle" class="panel-card">
+    <header class="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <div>
+        <h2 id="cbtMatrixTitle" class="panel-title">Raio-X de Inputs &amp; Performance por Seller (18 Contas Cross Border)</h2>
+        <p class="panel-subtitle">Cores comparam cada seller com a média do setor CBT • Clique em uma linha para filtrar todo o painel</p>
+      </div>
+      <input type="search" id="cbtSellerSearch" oninput="renderCbtDiagnosticTab()" placeholder="Filtrar seller_id..." class="ui-input border rounded-lg px-3 py-1.5 text-xs w-56">
+    </header>
+
+    <div class="table-scroll">
+      <table class="data-table text-xs">
+        <thead>
+          <tr>
+            <th scope="col" class="py-2 pr-2 sortable" onclick="sortCbtMatrix('id')">Seller ID</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('sessions')">Sessões</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('inStockPct')">% In-Stock</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('review')">Nota ★</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('conv')">Conv. %</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('approval')">% Aprov.</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('gmv')">GMV ▾</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('metaGmv')">Meta GMV</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('metaAttainPct')">% Meta</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('trGross')">TR Bruto</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('trNet')">TR Líq.</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('ticket')">Ticket</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('netMdPct')">% MD Líq.</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('otd')">OTD %</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('dispDays')">Exp. (d)</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortCbtMatrix('overdue')">Atrasos</th>
+            <th scope="col" class="py-2 pl-2 text-right sortable" onclick="sortCbtMatrix('cancelPct')">% Canc.</th>
+          </tr>
+        </thead>
+        <tbody id="cbtDiagnosticMatrixBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+</section>

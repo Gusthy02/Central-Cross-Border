@@ -1,0 +1,658 @@
+<script>
+  // =========================================================================
+  // CONTROLADOR DA ABA 0: INTRADAY (AO VIVO — PACOTE C 1H + GIBA 2H)
+  // =========================================================================
+  let intradayPayload = null;
+  let intradayLoading = false;
+  let intradayViewMode = 'cum';       // 'cum' | 'hourly'
+  let intradayMetric = 'procGmv';     // 'procGmv' | 'captGmv' | 'orders' | 'sessions'
+  let intradaySort = { key: 'procGmv', dir: 'desc' };
+  let lastIntradaySellerRows = [];
+
+  function setIntradayViewMode(mode) {
+    intradayViewMode = mode;
+    ['cum', 'hourly'].forEach(m => {
+      setSegmentButtonState('intraViewBtn_' + m, m === mode, CLS_METRIC_BTN_ON, CLS_METRIC_BTN_OFF);
+    });
+    renderIntradayTab();
+  }
+
+  function setIntradayMetric(metric) {
+    intradayMetric = metric;
+    ['procGmv', 'captGmv', 'orders', 'sessions'].forEach(m => {
+      setSegmentButtonState('intraMetricBtn_' + m, m === metric, CLS_METRIC_BTN_ON, CLS_METRIC_BTN_OFF);
+    });
+    renderIntradayTab();
+  }
+
+  function sortIntradayTable(key) {
+    if (intradaySort.key === key) {
+      intradaySort.dir = intradaySort.dir === 'desc' ? 'asc' : 'desc';
+    } else {
+      intradaySort.key = key;
+      intradaySort.dir = 'desc';
+    }
+    renderIntradayTab();
+  }
+
+  function loadIntradayData(forceRemote) {
+    if (intradayLoading) return;
+    if (!forceRemote && intradayPayload) {
+      renderIntradayTab();
+      return;
+    }
+
+    intradayLoading = true;
+    const btn = document.getElementById('btnRefreshIntraday');
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add('opacity-60');
+    }
+
+    google.script.run
+      .withSuccessHandler((res) => {
+        intradayLoading = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.classList.remove('opacity-60');
+        }
+        intradayPayload = res;
+        renderIntradayTab();
+      })
+      .withFailureHandler((err) => {
+        intradayLoading = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.classList.remove('opacity-60');
+        }
+        const al = document.getElementById('intraEmptyAlert');
+        if (al) {
+          al.textContent = 'Erro ao carregar dados intraday: ' + (err.message || err);
+          al.classList.remove('hidden');
+        }
+      })
+      .getIntradayData(Boolean(forceRemote));
+  }
+
+  function renderIntradayTab() {
+    if (!intradayPayload) {
+      loadIntradayData(false);
+      return;
+    }
+
+    const p = intradayPayload;
+    const f = filterState;
+    const hasToday = (p.salesHourlyToday || []).length > 0 || (p.trafficHourlyToday || []).length > 0;
+
+    const emptyAl = document.getElementById('intraEmptyAlert');
+    if (emptyAl) emptyAl.classList.toggle('hidden', hasToday);
+
+    const updEl = document.getElementById('intraLastUpdateBadge');
+    if (updEl) {
+      updEl.textContent = p.lastUpdateBr
+        ? `Pacote C (1h): ${p.lastUpdateBr}`
+        : 'Pacote C (1h): sem carga hoje';
+    }
+    const gibaEl = document.getElementById('intraGibaUpdateBadge');
+    if (gibaEl) {
+      gibaEl.textContent = p.lastGibaUpdateBr
+        ? `Giba (2h): ${p.lastGibaUpdateBr}`
+        : 'Giba (2h): sem reembolsos / aguardando hora par';
+    }
+
+    // 1. Vetores horários (0..23) para Hoje, Ontem e Média 4 semanas (mesmo DOW)
+    const zero24 = () => Array(24).fill(0);
+    const todayCaptGmv = zero24(), todayProcGmv = zero24(), todayCaptOrd = zero24(), todayProcOrd = zero24();
+    const todaySessions = zero24(), todayComm = zero24(), todayRebate = zero24();
+    const yestCaptGmv = zero24(), yestProcGmv = zero24(), yestProcOrd = zero24();
+    const avg4CaptGmv = zero24(), avg4ProcGmv = zero24(), avg4ProcOrd = zero24();
+    const avg4DatesSeen = new Set();
+
+    let maxHourToday = 0;
+    const bySeller = {};
+    const ensureSeller = (id) => {
+      if (!bySeller[id]) {
+        bySeller[id] = {
+          id, sessions: 0, captOrders: 0, procOrders: 0, captGmv: 0, procGmv: 0,
+          commBrl: 0, rebateBrl: 0, gibaTickets: 0, gibaGmv: 0, metaDayGmv: 0
+        };
+      }
+      return bySeller[id];
+    };
+    (rawPayload?.availableSellers || []).forEach(s => ensureSeller(s.id));
+
+    // SALES_HOURLY hoje: [hour, seller, captOrd, procOrd, units, captGmv, procGmv, disc]
+    (p.salesHourlyToday || []).forEach(r => {
+      const h = r[0], sid = r[1];
+      const st = ensureSeller(sid);
+      st.captOrders += r[2];
+      st.procOrders += r[3];
+      st.captGmv += r[5];
+      st.procGmv += r[6];
+
+      if (f.seller === 'ALL' || sid === f.seller) {
+        if (h >= 0 && h <= 23) {
+          todayCaptOrd[h] += r[2];
+          todayProcOrd[h] += r[3];
+          todayCaptGmv[h] += r[5];
+          todayProcGmv[h] += r[6];
+          if ((r[2] > 0 || r[3] > 0) && h > maxHourToday) maxHourToday = h;
+        }
+      }
+    });
+
+    // TRAFFIC_HOURLY hoje: [hour, seller, device, sessions, visitors, views]
+    (p.trafficHourlyToday || []).forEach(r => {
+      const h = r[0], sid = r[1], dev = r[2];
+      if (f.device && dev !== f.device) return;
+      ensureSeller(sid).sessions += r[3];
+      if (f.seller === 'ALL' || sid === f.seller) {
+        if (h >= 0 && h <= 23) {
+          todaySessions[h] += r[3];
+          if (r[3] > 0 && h > maxHourToday) maxHourToday = h;
+        }
+      }
+    });
+
+    // PROFIT_HOURLY hoje: [hour, seller, subOrders, units, commBrl, maestroGmv]
+    (p.profitHourlyToday || []).forEach(r => {
+      const h = r[0], sid = r[1];
+      ensureSeller(sid).commBrl += r[4];
+      if ((f.seller === 'ALL' || sid === f.seller) && h >= 0 && h <= 23) {
+        todayComm[h] += r[4];
+      }
+    });
+
+    // PROMO_HOURLY hoje: [hour, seller, promoOrders, discBrl, rebateBrl, sellerCost]
+    (p.promoHourlyToday || []).forEach(r => {
+      const h = r[0], sid = r[1];
+      ensureSeller(sid).rebateBrl += r[4];
+      if ((f.seller === 'ALL' || sid === f.seller) && h >= 0 && h <= 23) {
+        todayRebate[h] += r[4];
+      }
+    });
+
+    // GIBA_HOURLY hoje: [hour, seller, reason, tickets, estGmv]
+    let totalGibaTickets = 0, totalGibaGmv = 0;
+    const gibaReasons = {};
+    (p.gibaHourlyToday || []).forEach(r => {
+      const sid = r[1], reason = r[2] || 'Motivo Não Informado';
+      ensureSeller(sid).gibaTickets += r[3];
+      ensureSeller(sid).gibaGmv += r[4];
+      if (f.seller === 'ALL' || sid === f.seller) {
+        totalGibaTickets += r[3];
+        totalGibaGmv += r[4];
+        if (!gibaReasons[reason]) gibaReasons[reason] = { tickets: 0, gmv: 0 };
+        gibaReasons[reason].tickets += r[3];
+        gibaReasons[reason].gmv += r[4];
+      }
+    });
+
+    // Fallback para hora atual do relógio de Brasília se ainda não houver venda
+    const curHourBr = Math.max(maxHourToday, Number(p.currentHourBr || 0));
+
+    // BASELINE (Ontem e Média 4 semanas mesmo DOW): [refDate, hour, seller, captOrd, procOrd, captGmv, procGmv]
+    const yestIso = p.yesterdayDate;
+    (p.baselineHourly || []).forEach(r => {
+      const d = r[0], h = r[1], sid = r[2];
+      if (f.seller !== 'ALL' && sid !== f.seller) return;
+      if (h < 0 || h > 23) return;
+      if (d === yestIso) {
+        yestCaptGmv[h] += r[5];
+        yestProcGmv[h] += r[6];
+        yestProcOrd[h] += r[4];
+      } else {
+        avg4DatesSeen.add(d);
+        avg4CaptGmv[h] += r[5];
+        avg4ProcGmv[h] += r[6];
+        avg4ProcOrd[h] += r[4];
+      }
+    });
+
+    const nAvgDays = Math.max(1, avg4DatesSeen.size);
+    for (let h = 0; h < 24; h++) {
+      avg4CaptGmv[h] /= nAvgDays;
+      avg4ProcGmv[h] /= nAvgDays;
+      avg4ProcOrd[h] /= nAvgDays;
+    }
+
+    // Perfil de peso horário histórico (usa Média 4 sem.; fallback Ontem; fallback uniforme)
+    const weightBase = avg4ProcGmv.reduce((a, b) => a + b, 0) > 0
+      ? avg4ProcGmv
+      : (yestProcGmv.reduce((a, b) => a + b, 0) > 0 ? yestProcGmv : Array(24).fill(1));
+    const totalW = weightBase.reduce((a, b) => a + b, 0) || 24;
+    const hourlyWeights = weightBase.map(w => w / totalW);
+
+    let cumWeightToNow = 0;
+    for (let h = 0; h <= curHourBr; h++) cumWeightToNow += hourlyWeights[h];
+    cumWeightToNow = Math.max(0.05, Math.min(1, cumWeightToNow));
+
+    // META PMT HOJE: [seller, macroCanal, procGmv, captGmv, orders, sessions, rebate, trLiq]
+    let metaDayProcGmv = 0, metaDayCaptGmv = 0, metaDayOrders = 0, metaDaySessions = 0;
+    const metaByChannel = {};
+    (p.pmtToday || []).forEach(r => {
+      const sid = r[0], ch = r[1] || 'Outros';
+      ensureSeller(sid).metaDayGmv += r[2];
+      if (f.seller === 'ALL' || sid === f.seller) {
+        metaByChannel[ch] = (metaByChannel[ch] || 0) + r[2];
+        metaDayProcGmv += r[2];
+        metaDayCaptGmv += r[3];
+        metaDayOrders += r[4];
+        metaDaySessions += r[5];
+      }
+    });
+
+    // Totais Hoje até agora
+    const sumArr = (arr) => arr.reduce((a, b) => a + b, 0);
+    const sumToNow = (arr) => arr.slice(0, curHourBr + 1).reduce((a, b) => a + b, 0);
+
+    const totProcGmv = sumArr(todayProcGmv);
+    const totCaptGmv = sumArr(todayCaptGmv);
+    const totProcOrd = sumArr(todayProcOrd);
+    const totCaptOrd = sumArr(todayCaptOrd);
+    const totSessions = sumArr(todaySessions);
+    const totComm = sumArr(todayComm);
+    const totRebate = sumArr(todayRebate);
+    const totContrib = totComm - totRebate;
+
+    const yestProcToNow = sumToNow(yestProcGmv);
+    const avg4ProcToNow = sumToNow(avg4ProcGmv);
+    const metaExpectedNow = metaDayProcGmv * cumWeightToNow;
+    const dayEndEstGmv = cumWeightToNow > 0.08 ? (totProcGmv / cumWeightToNow) : totProcGmv;
+
+    // 2. Atualiza os 6 KPIs Ao Vivo
+    animateMetric('intraKpiProcGmv', totProcGmv, fmtBRL);
+    renderTargetBadge('intraKpiProcGmv', totProcGmv, metaExpectedNow, {
+      label: `Meta até ${String(curHourBr).padStart(2, '0')}h`,
+      tooltip: `Meta Dia: ${fmtBRL(metaDayProcGmv)} (${fmtPct(cumWeightToNow * 100, 0)} do dia)`
+    });
+    const vsYest = yestProcToNow > 0 ? ((totProcGmv - yestProcToNow) / yestProcToNow) * 100 : null;
+    document.getElementById('intraKpiProcSub').textContent =
+      `${fmtInt(totProcOrd)} aprov.${vsYest !== null ? ` • ${vsYest >= 0 ? '+' : ''}${fmtDec(vsYest, 1)}% vs. ontem` : ''}`;
+
+    animateMetric('intraKpiCaptGmv', totCaptGmv, fmtBRL);
+    const apprPct = totCaptOrd > 0 ? (totProcOrd / totCaptOrd) * 100 : 0;
+    document.getElementById('intraKpiCaptSub').textContent =
+      `${fmtInt(totCaptOrd)} capt. • Aprov.: ${fmtPct(apprPct, 1)}`;
+
+    animateMetric('intraKpiDayEst', dayEndEstGmv, fmtBRL);
+    renderTargetBadge('intraKpiDayEst', dayEndEstGmv, metaDayProcGmv, { label: 'Meta Dia' });
+    document.getElementById('intraKpiDayEstSub').textContent = metaDayProcGmv > 0
+      ? `Meta Dia: ${fmtBRL(metaDayProcGmv)} (${fmtPct(cumWeightToNow * 100, 0)} dia)`
+      : `Peso horário até ${String(curHourBr).padStart(2, '0')}h: ${fmtPct(cumWeightToNow * 100, 0)}`;
+
+    animateMetric('intraKpiSessions', totSessions, fmtInt);
+    const convProc = totSessions > 0 ? (totProcOrd / totSessions) * 100 : 0;
+    const convCapt = totSessions > 0 ? (totCaptOrd / totSessions) * 100 : 0;
+    document.getElementById('intraKpiConvSub').textContent =
+      `Conv. Proc.: ${fmtPct(convProc, 2)} • Capt.: ${fmtPct(convCapt, 2)}`;
+
+    animateMetric('intraKpiContrib', totContrib, fmtBRL);
+    const trBruto = totProcGmv > 0 ? (totComm / totProcGmv) * 100 : 0;
+    document.getElementById('intraKpiContribSub').textContent =
+      `Com.: ${fmtBRL(totComm)} (${fmtPct(trBruto, 1)}) • Reb.: ${fmtBRL(totRebate)}`;
+
+    animateMetric('intraKpiGiba', totalGibaTickets, fmtInt);
+    document.getElementById('intraKpiGibaSub').textContent =
+      `GMV est.: ${fmtBRL(totalGibaGmv)} • Carga 2h/2h`;
+
+    // Barra de Pacing do Dia (00h -> hora atual -> 23h)
+    const clockLbl = document.getElementById('intraClockProgressLabel');
+    if (clockLbl) {
+      clockLbl.textContent = `Janela 00h–${String(curHourBr).padStart(2, '0')}h (${fmtPct(cumWeightToNow * 100, 0)} da curva histórica do dia)`;
+    }
+    const expLbl = document.getElementById('intraMetaExpectedLabel');
+    if (expLbl) expLbl.textContent = metaExpectedNow > 0 ? fmtBRL(metaExpectedNow) : '-';
+    const fullLbl = document.getElementById('intraMetaFullDayLabel');
+    if (fullLbl) fullLbl.textContent = metaDayProcGmv > 0 ? fmtBRL(metaDayProcGmv) : '-';
+
+    const dayBar = document.getElementById('intraDayProgressBar');
+    const dayPctEl = document.getElementById('intraDayProgressPct');
+    if (dayBar && dayPctEl) {
+      if (metaDayProcGmv > 0) {
+        const pctFull = (totProcGmv / metaDayProcGmv) * 100;
+        const pacNow = metaExpectedNow > 0 ? (totProcGmv / metaExpectedNow) * 100 : 100;
+        dayBar.style.width = `${Math.max(2, Math.min(100, pctFull))}%`;
+        dayBar.className = `data-bar-fill h-2 rounded-full ${pacNow >= 100 ? 'bg-emerald-500' : (pacNow >= 85 ? 'bg-[#0086ff]' : 'bg-amber-500')}`;
+        dayPctEl.textContent = fmtPct(pctFull, 1);
+      } else {
+        const pctCurve = cumWeightToNow * 100;
+        dayBar.style.width = `${Math.max(2, Math.min(100, pctCurve))}%`;
+        dayBar.className = 'data-bar-fill h-2 rounded-full bg-[#0086ff]';
+        dayPctEl.textContent = fmtPct(pctCurve, 0);
+      }
+    }
+
+    // Pill de Pacing no cabeçalho do gráfico
+    const pacingPill = document.getElementById('intraPacingPill');
+    if (pacingPill) {
+      if (metaExpectedNow > 0) {
+        const pac = (totProcGmv / metaExpectedNow) * 100;
+        pacingPill.textContent = `Pacing até ${String(curHourBr).padStart(2, '0')}h: ${fmtPct(pac, 1)} vs. Meta`;
+        pacingPill.className = pac >= 100
+          ? 'inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums'
+          : (pac >= 85
+              ? 'inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 tabular-nums'
+              : 'inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200 tabular-nums');
+      } else {
+        pacingPill.textContent = `Até ${String(curHourBr).padStart(2, '0')}h (${fmtPct(cumWeightToNow * 100, 0)} da curva)`;
+        pacingPill.className = 'inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600 tabular-nums';
+      }
+    }
+
+    // 3. Renderiza Gráfico Principal (Curva Horária)
+    renderIntradayHourlyChart({
+      curHourBr,
+      hourlyWeights,
+      today: { procGmv: todayProcGmv, captGmv: todayCaptGmv, orders: todayProcOrd, sessions: todaySessions },
+      yest: { procGmv: yestProcGmv, captGmv: yestCaptGmv, orders: yestProcOrd },
+      avg4: { procGmv: avg4ProcGmv, captGmv: avg4CaptGmv, orders: avg4ProcOrd },
+      metaDay: { procGmv: metaDayProcGmv, captGmv: metaDayCaptGmv, orders: metaDayOrders, sessions: metaDaySessions }
+    });
+
+    // 4. Macrocanais Hoje + UFs + GA4 Aquisição
+    renderIntradayDimensions(p, f, metaByChannel);
+
+    // 5. Tabela por Seller
+    renderIntradaySellerTable(Object.values(bySeller), cumWeightToNow, f);
+
+    // 6. Motivos Giba Hoje
+    renderIntradayGibaReasons(gibaReasons, totalGibaTickets);
+  }
+
+  function renderIntradayHourlyChart(ctx) {
+    const { curHourBr, hourlyWeights, today, yest, avg4, metaDay } = ctx;
+    const labels = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, '0')}h`);
+    const isCum = intradayViewMode === 'cum';
+
+    const metaLabels = {
+      procGmv: 'GMV Processado (R$)',
+      captGmv: 'GMV Captado (R$)',
+      orders: 'Pedidos Processados',
+      sessions: 'Visitas (Sessões GA4)'
+    };
+    document.getElementById('intraCurveTitle').textContent =
+      `${isCum ? 'Curva Acumulada' : 'Distribuição Hora a Hora'} (00h–23h) — ${metaLabels[intradayMetric]}`;
+
+    const toSeries = (arr, limitHour) => {
+      let acc = 0;
+      return arr.map((v, h) => {
+        if (limitHour !== null && h > limitHour) return null;
+        acc += v;
+        return Number((isCum ? acc : v).toFixed(2));
+      });
+    };
+
+    const todayRaw = today[intradayMetric] || Array(24).fill(0);
+    const metaTotal = metaDay[intradayMetric] || 0;
+    const metaHourly = hourlyWeights.map(w => w * metaTotal);
+
+    const datasets = [
+      {
+        type: isCum ? 'line' : 'bar',
+        label: 'Hoje (Ao Vivo)',
+        data: toSeries(todayRaw, curHourBr),
+        borderColor: '#2563eb',
+        backgroundColor: isCum ? 'rgba(37, 99, 235, 0.14)' : 'rgba(37, 99, 235, 0.85)',
+        borderWidth: 2.5,
+        pointRadius: isCum ? 3 : 0,
+        borderRadius: isCum ? 0 : 4,
+        fill: isCum,
+        tension: 0.25
+      }
+    ];
+
+    if (yest[intradayMetric]) {
+      datasets.push({
+        type: 'line',
+        label: 'Ontem (D-1)',
+        data: toSeries(yest[intradayMetric], null),
+        borderColor: '#94a3b8',
+        backgroundColor: 'transparent',
+        borderWidth: 1.8,
+        borderDash: [4, 4],
+        pointRadius: 0,
+        tension: 0.25
+      });
+    }
+
+    if (avg4[intradayMetric]) {
+      datasets.push({
+        type: 'line',
+        label: 'Média 4 Sem. (mesmo dia)',
+        data: toSeries(avg4[intradayMetric], null),
+        borderColor: '#10b981',
+        backgroundColor: 'transparent',
+        borderWidth: 1.8,
+        pointRadius: 0,
+        tension: 0.25
+      });
+    }
+
+    if (metaTotal > 0) {
+      datasets.push({
+        type: 'line',
+        label: 'Curva Meta PMT Hoje',
+        data: toSeries(metaHourly, null),
+        borderColor: '#f59e0b',
+        backgroundColor: 'transparent',
+        borderWidth: 2.2,
+        borderDash: [6, 3],
+        pointRadius: 0,
+        tension: 0.25
+      });
+    }
+
+    syncChart('intraHourly', 'intraHourlyChart', {
+      type: 'line',
+      data: { labels, datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } }
+        }
+      }
+    });
+  }
+
+  function renderIntradayDimensions(p, f, metaByChannel) {
+    // SALES_DIM: [seller, macroCanal, uf, captOrd, procOrd, units, captGmv, procGmv, disc]
+    const chMap = {};
+    const ufMap = {};
+    (p.salesDimToday || []).forEach(r => {
+      if (f.seller !== 'ALL' && r[0] !== f.seller) return;
+      const ch = r[1] || 'Outros';
+      const uf = r[2] || 'N/D';
+      if (!chMap[ch]) chMap[ch] = { procGmv: 0, procOrd: 0 };
+      chMap[ch].procGmv += r[7];
+      chMap[ch].procOrd += r[4];
+
+      if (!f.salesChannel || ch === f.salesChannel) {
+        if (!ufMap[uf]) ufMap[uf] = { procGmv: 0, procOrd: 0 };
+        ufMap[uf].procGmv += r[7];
+        ufMap[uf].procOrd += r[4];
+      }
+    });
+
+    Object.keys(metaByChannel).forEach(ch => {
+      if (!chMap[ch]) chMap[ch] = { procGmv: 0, procOrd: 0 };
+    });
+
+    const chEntries = Object.entries(chMap)
+      .map(([ch, v]) => ({ ch, procGmv: v.procGmv, meta: metaByChannel[ch] || 0 }))
+      .filter(x => x.procGmv > 0 || x.meta > 0)
+      .sort((a, b) => b.meta - a.meta || b.procGmv - a.procGmv);
+
+    const chBody = document.getElementById('intraChannelTableBody');
+    if (!chEntries.length) {
+      chBody.innerHTML = '<tr><td colspan="4" class="py-4 text-center text-slate-400">Sem vendas por canal hoje.</td></tr>';
+    } else {
+      chBody.innerHTML = chEntries.slice(0, 7).map(c => {
+        const pct = c.meta > 0 ? (c.procGmv / c.meta) * 100 : 0;
+        const isSel = f.salesChannel === c.ch;
+        return `
+          <tr onclick="toggleFilter('salesChannel', '${escJs(c.ch)}')"
+              class="cursor-pointer transition ${isSel ? 'bg-blue-50 ring-1 ring-inset ring-blue-300' : 'hover:bg-slate-50'}">
+            <td class="py-1.5 pr-2 font-medium text-slate-800">${escHtml(c.ch)}</td>
+            <td class="py-1.5 px-2 text-right font-semibold text-slate-900">${fmtBRL(c.procGmv)}</td>
+            <td class="py-1.5 px-2 text-right text-slate-500">${c.meta > 0 ? fmtBRL(c.meta) : '-'}</td>
+            <td class="py-1.5 pl-2 text-right font-bold ${pct >= 100 ? 'text-emerald-600' : 'text-blue-700'}">${c.meta > 0 ? fmtPct(pct, 0) : '-'}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    // GA4 Aquisição: [seller, acqChannel, sessions]
+    const acqMap = {};
+    (p.trafficCanalToday || []).forEach(r => {
+      if (f.seller !== 'ALL' && r[0] !== f.seller) return;
+      const acq = r[1] || 'Direto / App';
+      acqMap[acq] = (acqMap[acq] || 0) + r[2];
+    });
+    const acqTop = Object.entries(acqMap).sort((a, b) => b[1] - a[1]).slice(0, 6);
+    const acqEl = document.getElementById('intraAcqPills');
+    acqEl.innerHTML = acqTop.length
+      ? acqTop.map(([k, v]) => `
+          <span class="px-2 py-1 rounded-lg text-[11px] font-medium bg-indigo-50/70 text-indigo-800 border border-indigo-200/80">
+            <strong>${escHtml(k)}</strong>: ${fmtInt(v)}
+          </span>
+        `).join('')
+      : '<span class="text-xs text-slate-400">Sem sessões GA4 hoje.</span>';
+
+    // Top 8 UFs
+    const ufTop = Object.entries(ufMap).sort((a, b) => b[1].procGmv - a[1].procGmv).slice(0, 8);
+    const ufLabels = ufTop.map(e => e[0]);
+    syncChart('intraUf', 'intraUfChart', {
+      type: 'bar',
+      data: {
+        labels: ufLabels,
+        datasets: [{
+          label: 'GMV Proc. Hoje (R$)',
+          data: ufTop.map(e => Number(e[1].procGmv.toFixed(2))),
+          backgroundColor: ufLabels.map(u => (!f.uf || f.uf === u) ? '#2563eb' : 'rgba(37, 99, 235, 0.22)'),
+          borderRadius: 5
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('uf', ufLabels[els[0].index]); },
+        plugins: { legend: { display: false } }
+      }
+    });
+  }
+
+  function renderIntradaySellerTable(rows, cumWeightToNow, f) {
+    const query = (document.getElementById('intraSellerSearch')?.value || '').trim().toLowerCase();
+    const enriched = rows.map(r => {
+      const metaExpected = r.metaDayGmv * cumWeightToNow;
+      return {
+        ...r,
+        convProc: r.sessions > 0 ? (r.procOrders / r.sessions) * 100 : 0,
+        approval: r.captOrders > 0 ? (r.procOrders / r.captOrders) * 100 : 0,
+        metaExpected,
+        pacingPct: metaExpected > 0 ? (r.procGmv / metaExpected) * 100 : 0
+      };
+    });
+    lastIntradaySellerRows = enriched;
+
+    const visible = enriched
+      .filter(r => r.sessions > 0 || r.captOrders > 0 || r.procOrders > 0 || r.metaDayGmv > 0 || r.gibaTickets > 0)
+      .filter(r => !query || r.id.toLowerCase().includes(query))
+      .sort((a, b) => compareSortValues(a, b, intradaySort.key, intradaySort.dir));
+
+    const tbody = document.getElementById('intraSellerTableBody');
+    if (!visible.length) {
+      tbody.innerHTML = '<tr><td colspan="12" class="py-6 text-center text-slate-400">Nenhum movimento intraday registrado hoje.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = visible.map(r => {
+      const isSel = f.seller === r.id;
+      const isDim = f.seller !== 'ALL' && !isSel;
+      const pacCls = r.pacingPct >= 100
+        ? 'bg-emerald-50 text-emerald-700'
+        : (r.pacingPct >= 80 ? 'bg-amber-50 text-amber-700' : 'bg-rose-50 text-rose-700');
+
+      return `
+        <tr onclick="toggleFilter('seller', '${escJs(r.id)}')"
+            class="cursor-pointer transition ${isSel ? 'bg-blue-50 ring-1 ring-inset ring-blue-300' : 'hover:bg-slate-50'} ${isDim ? 'opacity-40' : ''}">
+          <td class="py-2 pr-2 font-bold text-blue-700 whitespace-nowrap">${escHtml(r.id)}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${fmtInt(r.sessions)}</td>
+          <td class="py-2 px-2 text-right text-indigo-600 font-medium">${r.sessions > 0 ? fmtPct(r.convProc, 2) : '-'}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${fmtInt(r.captOrders)}</td>
+          <td class="py-2 px-2 text-right font-semibold text-slate-800">${fmtInt(r.procOrders)}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${r.captOrders > 0 ? fmtPct(r.approval, 0) : '-'}</td>
+          <td class="py-2 px-2 text-right font-bold text-slate-900">${fmtBRL(r.procGmv)}</td>
+          <td class="py-2 px-2 text-right text-slate-500" title="Meta Dia Cheio: ${fmtBRL(r.metaDayGmv)}">${r.metaExpected > 0 ? fmtBRL(r.metaExpected) : '-'}</td>
+          <td class="py-2 px-2 text-right">
+            ${r.metaExpected > 0 ? `<span class="px-1.5 py-0.5 rounded font-bold ${pacCls}">${fmtPct(r.pacingPct, 0)}</span>` : '<span class="text-slate-400">-</span>'}
+          </td>
+          <td class="py-2 px-2 text-right text-emerald-700 font-medium">${r.commBrl > 0 ? fmtBRL(r.commBrl) : '-'}</td>
+          <td class="py-2 px-2 text-right text-amber-700">${r.rebateBrl > 0 ? fmtBRL(r.rebateBrl) : '-'}</td>
+          <td class="py-2 pl-2 text-right font-semibold ${r.gibaTickets > 0 ? 'text-rose-600' : 'text-slate-400'}">${fmtInt(r.gibaTickets)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderIntradayGibaReasons(gibaReasons, totalTickets) {
+    const pill = document.getElementById('intraGibaTotalPill');
+    if (pill) pill.textContent = `${fmtInt(totalTickets)} tickets`;
+
+    const listEl = document.getElementById('intraGibaReasonsList');
+    const entries = Object.entries(gibaReasons).sort((a, b) => b[1].tickets - a[1].tickets).slice(0, 6);
+    if (!entries.length) {
+      listEl.innerHTML = '<p class="text-xs text-emerald-600 font-medium py-4 text-center">Nenhum reembolso Giba autorizado hoje no recorte.</p>';
+      return;
+    }
+
+    listEl.innerHTML = entries.map(([reason, v]) => {
+      const share = totalTickets > 0 ? (v.tickets / totalTickets) * 100 : 0;
+      return `
+        <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-100 text-xs">
+          <div class="min-w-0">
+            <p class="font-semibold text-slate-800 truncate" title="${escHtml(reason)}">${escHtml(reason)}</p>
+            <p class="text-[11px] text-slate-500">GMV est.: ${fmtBRL(v.gmv)}</p>
+          </div>
+          <div class="text-right whitespace-nowrap">
+            <span class="font-bold text-rose-600">${fmtInt(v.tickets)} tkt</span>
+            <span class="text-[11px] text-slate-400 ml-1">(${fmtPct(share, 0)})</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function exportIntradayCsv() {
+    if (!lastIntradaySellerRows.length) return;
+    const lines = [[
+      'data', 'seller_id', 'visitas_hoje', 'conv_proc_pct', 'ped_capt', 'ped_proc',
+      'aprovacao_pct', 'gmv_proc_hoje', 'meta_esperada_agora', 'meta_dia_pmt',
+      'pacing_pct', 'comissao_brl', 'rebate_brl', 'giba_tickets'
+    ].join(',')];
+
+    lastIntradaySellerRows.forEach(r => {
+      lines.push([
+        intradayPayload?.todayDate || '', r.id, r.sessions, r.convProc.toFixed(2),
+        r.captOrders, r.procOrders, r.approval.toFixed(1), r.procGmv.toFixed(2),
+        r.metaExpected.toFixed(2), r.metaDayGmv.toFixed(2), r.pacingPct.toFixed(1),
+        r.commBrl.toFixed(2), r.rebateBrl.toFixed(2), r.gibaTickets
+      ].join(','));
+    });
+
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cbt_intraday_${intradayPayload?.todayDate || 'hoje'}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+</script>

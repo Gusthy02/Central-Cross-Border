@@ -1,0 +1,122 @@
+<!-- =========================================================================
+     ABA 3: CATÁLOGO & ESTOQUE
+     Controlador JS: Scripts_CatalogoSla.html
+     ========================================================================= -->
+<section id="tab_catalog" role="tabpanel" aria-labelledby="tabBtn_catalog" class="hidden space-y-6">
+
+  <!-- 1. INDICADORES DE SAÚDE DO PORTFÓLIO (4 KPIs) -->
+  <section aria-label="Indicadores de catálogo e estoque" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+    <article role="button" tabindex="0" onclick="toggleFilter('stockHealth', 'ALL')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleFilter('stockHealth','ALL');}" title="Clique para exibir todas as categorias" class="kpi-card kpi-card-base cursor-pointer animate-enter delay-1 border-t-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-400">
+      <p class="kpi-label">Portfólio Ativo</p>
+      <p class="kpi-value text-slate-900" id="catActiveSkus">0 SKUs</p>
+      <p class="kpi-sub" id="catTotalSkus">de 0 cadastrados</p>
+    </article>
+
+    <article id="cardCatAvail" role="button" tabindex="0" onclick="toggleFilter('stockHealth', 'LOW_AVAIL')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleFilter('stockHealth','LOW_AVAIL');}" title="Clique para filtrar categorias com ruptura (< 80% disponibilidade)" class="kpi-card kpi-card-base cursor-pointer animate-enter delay-2 border-t-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-400">
+      <p class="kpi-label">Disponibilidade (In-Stock) ▾</p>
+      <p class="kpi-value text-emerald-600" id="catAvailPct">0,0%</p>
+      <p class="kpi-sub" id="catInStockCount">0 disponíveis</p>
+    </article>
+
+    <article id="cardCatExposure" role="button" tabindex="0" onclick="toggleFilter('stockHealth', 'VISITED')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleFilter('stockHealth','VISITED');}" title="Clique para filtrar categorias com tráfego nos últimos 30d" class="kpi-card kpi-card-base cursor-pointer animate-enter delay-3 border-t-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-400">
+      <p class="kpi-label">Exposição de Portfólio (30d) ▾</p>
+      <p class="kpi-value text-blue-600" id="catExposurePct">0,0%</p>
+      <p class="kpi-sub" id="catVisitedCount">0 SKUs com visitas</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-4 border-t-amber-500">
+      <p class="kpi-label">Estoque Total & Avaliação</p>
+      <p class="kpi-value text-slate-900" id="catStockUnits">0 un.</p>
+      <p class="kpi-sub" id="catReviewScore">Nota média: - ★</p>
+    </article>
+  </section>
+
+  <!-- 2. SAÚDE DE CATÁLOGO POR LOJA -->
+  <section id="catalogStoreSection" aria-labelledby="catalogStoreTitle" class="panel-card">
+    <header class="mb-3">
+      <h2 id="catalogStoreTitle" class="panel-title">Saúde de Catálogo por Loja NocNoc</h2>
+      <p class="panel-subtitle">Clique em uma conta para filtrar categorias e alertas de ruptura</p>
+    </header>
+
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col" class="py-2 pr-3">Loja</th>
+            <th scope="col" class="py-2 px-3 text-right">SKUs Ativos</th>
+            <th scope="col" class="py-2 px-3 text-right">Sem Estoque</th>
+            <th scope="col" class="py-2 px-3 w-36">% Disponibilidade</th>
+            <th scope="col" class="py-2 px-3 text-right">Unidades</th>
+            <th scope="col" class="py-2 pl-3 text-right">Visitas (30d)</th>
+          </tr>
+        </thead>
+        <tbody id="catalogStoreBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 3. TOP CATEGORIAS POR VISITAS + ALERTAS DE RUPTURA -->
+  <section aria-label="Categorias mais visitadas e alertas de ruptura" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <article aria-labelledby="catChartTitle" class="panel-card lg:col-span-5">
+      <header class="mb-3">
+        <h2 id="catChartTitle" class="panel-title">Top 10 Categorias por Visitas (30d)</h2>
+        <p class="text-xs text-slate-400">Clique em uma categoria para filtrar alertas e KPIs</p>
+      </header>
+      <div class="h-80">
+        <canvas id="catChart" aria-label="Gráfico horizontal das 10 principais categorias por visitas nos últimos 30 dias"></canvas>
+      </div>
+    </article>
+
+    <article aria-labelledby="ruptureTableTitle" class="panel-card !border-rose-200 lg:col-span-7">
+      <header class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+          <h2 id="ruptureTableTitle" class="panel-title !text-rose-700">Alertas de Oportunidade Perdida (Estoque &le; 3 un.)</h2>
+          <p class="panel-subtitle">Clique em um produto para isolar a categoria dele na matriz abaixo</p>
+        </div>
+        <label for="catalogSearch" class="sr-only">Buscar SKU, produto ou categoria</label>
+        <input type="search" id="catalogSearch" oninput="renderCatalogTab()" placeholder="Buscar SKU, produto ou categoria..." class="border border-slate-300 rounded-lg px-3 py-1.5 text-xs w-60 focus:ring-2 focus:ring-blue-500 focus:outline-none">
+      </header>
+
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col" class="py-2 pr-2">Loja</th>
+              <th scope="col" class="py-2 px-2">SKU</th>
+              <th scope="col" class="py-2 px-2">Produto</th>
+              <th scope="col" class="py-2 px-2 text-right">Visitas (30d)</th>
+              <th scope="col" class="py-2 pl-2 text-right">Estoque</th>
+            </tr>
+          </thead>
+          <tbody id="ruptureTableBody"></tbody>
+        </table>
+      </div>
+    </article>
+  </section>
+
+  <!-- 4. MATRIZ COMPLETA DE SAÚDE & VENDAS POR CATEGORIA -->
+  <section aria-labelledby="categoryMatrixTitle" class="panel-card">
+    <header class="mb-3">
+      <h2 id="categoryMatrixTitle" class="panel-title">Matriz de Saúde & Vendas por Categoria (Clique em uma linha para filtrar)</h2>
+    </header>
+
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col" class="py-2 pr-3 sortable" onclick="sortTable('cats', 'category_name')">Categoria</th>
+            <th scope="col" class="py-2 px-3 text-right sortable" onclick="sortTable('cats', 'active_skus')">SKUs Ativos</th>
+            <th scope="col" class="py-2 px-3 text-right sortable" onclick="sortTable('cats', 'in_stock_skus')">Com Estoque</th>
+            <th scope="col" class="py-2 px-3 w-36 sortable" onclick="sortTable('cats', 'disp')">% Disponibilidade</th>
+            <th scope="col" class="py-2 px-3 text-right sortable" onclick="sortTable('cats', 'total_stock_units')">Estoque (un.)</th>
+            <th scope="col" class="py-2 px-3 text-right sortable" onclick="sortTable('cats', 'sessions_period')">Visitas (30d) ▾</th>
+            <th scope="col" class="py-2 px-3 text-right sortable" onclick="sortTable('cats', 'sold_units')">Itens Vend.</th>
+            <th scope="col" class="py-2 pl-3 text-right sortable" onclick="sortTable('cats', 'valor_venda')">Valor Venda (Período)</th>
+          </tr>
+        </thead>
+        <tbody id="categoryTableBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+</section>

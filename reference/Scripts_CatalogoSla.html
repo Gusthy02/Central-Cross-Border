@@ -1,0 +1,657 @@
+<script>
+  // =========================================================================
+  // 1. ABA 3: CATÁLOGO & ESTOQUE — AGREGAÇÃO E RENDERIZAÇÃO MODULAR
+  //    Reutiliza SCAT_IDX, SLA_IDX, onChartHoverCursor e compareSortValues
+  //    definidos em Scripts_VendasTrafego.html
+  // =========================================================================
+  function aggregateCatalogSalesByCategory(scCube, f) {
+    const salesByCatName = {};
+
+    for (let i = 0; i < scCube.length; i++) {
+      const r = scCube[i];
+      if (
+        (f.seller === 'ALL' || r[SCAT_IDX.SELLER] === f.seller) &&
+        (!f.date || r[SCAT_IDX.BUCKET] === f.date) &&
+        (!f.salesChannel || r[SCAT_IDX.CHANNEL] === f.salesChannel) &&
+        (!f.subChannel || r[SCAT_IDX.SUB_CHANNEL] === f.subChannel) &&
+        (!f.uf || r[SCAT_IDX.UF] === f.uf)
+      ) {
+        const cName = r[SCAT_IDX.CATEGORY] || 'Sem Categoria';
+        if (!salesByCatName[cName]) salesByCatName[cName] = { units: 0, valorVenda: 0 };
+        salesByCatName[cName].units += r[SCAT_IDX.UNITS];
+        salesByCatName[cName].valorVenda += r[SCAT_IDX.VALOR_VENDA];
+      }
+    }
+
+    return salesByCatName;
+  }
+
+  function renderCatalogStoreTable(allCatsRaw, f) {
+    const sellers = rawPayload.availableSellers || [];
+    const storeSec = document.getElementById('catalogStoreSection');
+
+    if (sellers.length <= 1) {
+      storeSec.classList.add('hidden');
+      return;
+    }
+    storeSec.classList.remove('hidden');
+
+    const stMap = {};
+    sellers.forEach(s => {
+      stMap[s.id] = { id: s.id, name: s.name, active: 0, inStock: 0, outActive: 0, units: 0, sessions: 0 };
+    });
+
+    allCatsRaw
+      .filter(c => !f.category || c.category_name === f.category)
+      .forEach(c => {
+        const st = stMap[c.seller_id];
+        if (!st) return;
+        st.active += c.active_skus || 0;
+        st.inStock += c.in_stock_skus || 0;
+        st.outActive += c.out_of_stock_active_skus || 0;
+        st.units += c.total_stock_units || 0;
+        st.sessions += c.sessions_period || 0;
+      });
+
+    document.getElementById('catalogStoreBody').innerHTML = Object.values(stMap)
+      .sort((a, b) => b.active - a.active)
+      .map(st => {
+        const disp = st.active > 0 ? (st.inStock / st.active) * 100 : 0;
+        const isSelected = f.seller === st.id;
+        const isDimmed = f.seller !== 'ALL' && !isSelected;
+        const barColor = disp < 70 ? 'bg-rose-500' : 'bg-emerald-500';
+
+        return `
+          <tr onclick="toggleFilter('seller', '${escJs(st.id)}')"
+              class="cursor-pointer transition ${isSelected ? 'bg-blue-50 ring-1 ring-inset ring-blue-300' : 'hover:bg-slate-50'} ${isDimmed ? 'opacity-40' : ''}">
+            <td class="py-2 pr-3 font-semibold text-blue-700">${escHtml(st.id)}</td>
+            <td class="py-2 px-3 text-right text-slate-700">${fmtInt(st.active)}</td>
+            <td class="py-2 px-3 text-right font-medium ${st.outActive > 0 ? 'text-rose-600' : 'text-slate-400'}">${fmtInt(st.outActive)}</td>
+            <td class="py-2 px-3">
+              <div class="flex items-center gap-2">
+                <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                  <div class="data-bar-fill ${barColor} h-2 rounded-full" style="width: ${Math.min(100, disp)}%"></div>
+                </div>
+                <span class="text-xs font-semibold text-slate-700 w-11 text-right">${fmtPct(disp, 0)}</span>
+              </div>
+            </td>
+            <td class="py-2 px-3 text-right text-slate-600">${fmtInt(st.units)}</td>
+            <td class="py-2 pl-3 text-right font-semibold text-blue-600">${fmtInt(st.sessions)}</td>
+          </tr>
+        `;
+      }).join('');
+  }
+
+  function aggregateCatalogCategories(allCatsRaw, salesByCatName, f) {
+    const catMap = {};
+
+    allCatsRaw
+      .filter(c => f.seller === 'ALL' || c.seller_id === f.seller)
+      .forEach(c => {
+        const name = c.category_name || 'Sem Categoria';
+        if (!catMap[name]) {
+          catMap[name] = {
+            category_name: name, total_skus: 0, active_skus: 0, in_stock_skus: 0,
+            out_of_stock_active_skus: 0, visited_skus: 0, total_stock_units: 0,
+            sessions_period: 0, scoreSum: 0, scoreWeight: 0, sold_units: 0, valor_venda: 0
+          };
+        }
+        const m = catMap[name];
+        m.total_skus += c.total_skus || 0;
+        m.active_skus += c.active_skus || 0;
+        m.in_stock_skus += c.in_stock_skus || 0;
+        m.out_of_stock_active_skus += c.out_of_stock_active_skus || 0;
+        m.visited_skus += c.visited_skus || 0;
+        m.total_stock_units += c.total_stock_units || 0;
+        m.sessions_period += c.sessions_period || 0;
+        if (c.avg_review_score) {
+          const weight = c.active_skus || 1;
+          m.scoreSum += c.avg_review_score * weight;
+          m.scoreWeight += weight;
+        }
+      });
+
+    return Object.values(catMap)
+      .map(c => {
+        c.disp = c.active_skus > 0 ? (c.in_stock_skus / c.active_skus) * 100 : 0;
+        const sInfo = salesByCatName[c.category_name];
+        c.sold_units = sInfo ? sInfo.units : 0;
+        c.valor_venda = sInfo ? sInfo.valorVenda : 0;
+        return c;
+      })
+      .filter(c => {
+        if (f.stockHealth === 'LOW_AVAIL') return c.active_skus > 0 && c.disp < 80;
+        if (f.stockHealth === 'VISITED') return c.sessions_period > 0;
+        return true;
+      });
+  }
+
+  function updateCatalogKpis(allCatsList, f) {
+    const kpiCats = f.category ? allCatsList.filter(c => c.category_name === f.category) : allCatsList;
+    let totalSkus = 0, activeSkus = 0, inStockSkus = 0, outActive = 0;
+    let visitedSkus = 0, stockUnits = 0, scoreSum = 0, scoreWeight = 0;
+
+    kpiCats.forEach(c => {
+      totalSkus += c.total_skus;
+      activeSkus += c.active_skus;
+      inStockSkus += c.in_stock_skus;
+      outActive += c.out_of_stock_active_skus;
+      visitedSkus += c.visited_skus;
+      stockUnits += c.total_stock_units;
+      scoreSum += c.scoreSum;
+      scoreWeight += c.scoreWeight;
+    });
+
+    animateMetric('catActiveSkus', activeSkus, fmtInt, ' SKUs');
+    document.getElementById('catTotalSkus').textContent = `de ${fmtInt(totalSkus)} cadastrados`;
+    animateMetric('catAvailPct', activeSkus > 0 ? (inStockSkus / activeSkus) * 100 : 0, (v) => fmtPct(v, 1));
+    document.getElementById('catInStockCount').textContent = `${fmtInt(inStockSkus)} disp. • ${fmtInt(outActive)} sem estoque`;
+    animateMetric('catExposurePct', activeSkus > 0 ? (visitedSkus / activeSkus) * 100 : 0, (v) => fmtPct(v, 1));
+    document.getElementById('catVisitedCount').textContent = `${fmtInt(visitedSkus)} SKUs receberam visitas`;
+    animateMetric('catStockUnits', stockUnits, fmtInt, ' un.');
+    document.getElementById('catReviewScore').textContent = `Nota média: ${scoreWeight > 0 ? (scoreSum / scoreWeight).toFixed(2) : '-'} ★`;
+  }
+
+  function renderCatalogCategoryChart(allCatsList, f) {
+    const top10Cats = [...allCatsList].sort((a, b) => b.sessions_period - a.sessions_period).slice(0, 10);
+    const catLabels = top10Cats.map(c => c.category_name);
+
+    syncChart('catChart', 'catChart', {
+      type: 'bar',
+      data: {
+        labels: catLabels,
+        datasets: [{
+          label: 'Visitas (30d)',
+          data: top10Cats.map(c => c.sessions_period),
+          backgroundColor: catLabels.map(l => (!f.category || f.category === l) ? '#3b82f6' : 'rgba(59, 130, 246, 0.20)'),
+          borderRadius: 5
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('category', catLabels[els[0].index]); },
+        plugins: { legend: { display: false } }
+      }
+    });
+  }
+
+  function renderRuptureAlertsTable(alerts, f, query) {
+    const filteredAlerts = alerts
+      .filter(a =>
+        (f.seller === 'ALL' || a.seller_id === f.seller) &&
+        (!f.category || a.category_name === f.category) &&
+        (!query ||
+          (a.sku && a.sku.toLowerCase().includes(query)) ||
+          (a.product_title && a.product_title.toLowerCase().includes(query)) ||
+          (a.category_name && a.category_name.toLowerCase().includes(query)))
+      )
+      .sort((a, b) => (b.sessions_period || 0) - (a.sessions_period || 0))
+      .slice(0, 15);
+
+    const rBody = document.getElementById('ruptureTableBody');
+    if (!filteredAlerts.length) {
+      rBody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-emerald-600 font-medium">Nenhum SKU em ruptura para os filtros selecionados.</td></tr>';
+      return;
+    }
+
+    rBody.innerHTML = filteredAlerts.map(a => {
+      const isCatSel = f.category === a.category_name;
+      const badgeCls = a.total_stock_units === 0 ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700';
+
+      return `
+        <tr onclick="toggleFilter('category', '${escJs(a.category_name)}')"
+            title="Clique na linha para filtrar a categoria ${escHtml(a.category_name)} ou no SKU para abrir no Magalu"
+            class="cursor-pointer transition ${isCatSel ? 'bg-rose-50 ring-1 ring-inset ring-rose-300' : 'hover:bg-rose-50/50'}">
+          <td class="py-2 pr-2 text-xs font-medium text-slate-500">${escHtml(a.seller_id)}</td>
+          <td class="py-2 px-2">${renderSkuLink(a.sku)}</td>
+          <td class="py-2 px-2 font-medium text-slate-800 max-w-xs truncate" title="${escHtml(a.product_title)}">${escHtml(a.product_title)}</td>
+          <td class="py-2 px-2 text-right font-bold text-blue-600">${fmtInt(a.sessions_period)}</td>
+          <td class="py-2 pl-2 text-right">
+            <span class="px-2 py-0.5 rounded-full text-xs font-bold ${badgeCls}">${fmtInt(a.total_stock_units)} un.</span>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderCatalogMatrixTable(allCatsList, f, query) {
+    const { key, dir } = sortConfig.cats;
+    const visibleCats = allCatsList
+      .filter(c => !query || c.category_name.toLowerCase().includes(query))
+      .sort((a, b) => compareSortValues(a, b, key, dir));
+
+    const cBody = document.getElementById('categoryTableBody');
+    if (!visibleCats.length) {
+      cBody.innerHTML = '<tr><td colspan="8" class="py-4 text-center text-slate-400">Nenhuma categoria encontrada.</td></tr>';
+      return;
+    }
+
+    cBody.innerHTML = visibleCats.map(c => {
+      const isSelected = f.category === c.category_name;
+      const isDimmed = f.category && !isSelected;
+      const isLow = c.disp < 70;
+
+      return `
+        <tr onclick="toggleFilter('category', '${escJs(c.category_name)}')"
+            class="cursor-pointer transition ${isSelected ? 'bg-blue-50 ring-1 ring-inset ring-blue-300' : 'hover:bg-slate-50'} ${isDimmed ? 'opacity-40' : ''}">
+          <td class="py-2 pr-3 font-medium text-slate-800">${escHtml(c.category_name)}</td>
+          <td class="py-2 px-3 text-right text-slate-600">${fmtInt(c.active_skus)}</td>
+          <td class="py-2 px-3 text-right text-slate-600">${fmtInt(c.in_stock_skus)}</td>
+          <td class="py-2 px-3">
+            <div class="flex items-center gap-2">
+              <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                <div class="data-bar-fill ${isLow ? 'bg-rose-500' : 'bg-emerald-500'} h-2 rounded-full" style="width: ${Math.min(100, c.disp)}%"></div>
+              </div>
+              <span class="text-xs font-semibold ${isLow ? 'text-rose-600' : 'text-emerald-600'} w-11 text-right">${fmtPct(c.disp, 0)}</span>
+            </div>
+          </td>
+          <td class="py-2 px-3 text-right text-slate-600">${fmtInt(c.total_stock_units)}</td>
+          <td class="py-2 px-3 text-right font-semibold text-blue-600">${fmtInt(c.sessions_period)}</td>
+          <td class="py-2 px-3 text-right text-slate-700">${fmtInt(c.sold_units)}</td>
+          <td class="py-2 pl-3 text-right font-bold text-emerald-600">${fmtBRL(c.valor_venda)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderCatalogTab() {
+    const f = filterState;
+    const query = (document.getElementById('catalogSearch')?.value || '').trim().toLowerCase();
+    const allCatsRaw = rawPayload.catalogCategories || [];
+
+    const isLowAvail = f.stockHealth === 'LOW_AVAIL';
+    const isVisited = f.stockHealth === 'VISITED';
+
+    const cardAvail = document.getElementById('cardCatAvail');
+    if (cardAvail) {
+      cardAvail.classList.toggle('ring-2', isLowAvail);
+      cardAvail.classList.toggle('ring-emerald-400', isLowAvail);
+      cardAvail.setAttribute('aria-pressed', String(isLowAvail));
+    }
+
+    const cardExp = document.getElementById('cardCatExposure');
+    if (cardExp) {
+      cardExp.classList.toggle('ring-2', isVisited);
+      cardExp.classList.toggle('ring-blue-400', isVisited);
+      cardExp.setAttribute('aria-pressed', String(isVisited));
+    }
+
+    const salesByCatName = aggregateCatalogSalesByCategory(rawPayload.salesCatCube || [], f);
+    renderCatalogStoreTable(allCatsRaw, f);
+
+    const allCatsList = aggregateCatalogCategories(allCatsRaw, salesByCatName, f);
+    updateCatalogKpis(allCatsList, f);
+    renderCatalogCategoryChart(allCatsList, f);
+    renderRuptureAlertsTable(rawPayload.ruptureAlerts || [], f, query);
+    renderCatalogMatrixTable(allCatsList, f, query);
+  }
+
+  // =========================================================================
+  // 2. ABA 4: PRAZOS & SLA — AGREGAÇÃO E RENDERIZAÇÃO MODULAR
+  // =========================================================================
+  function aggregateSlaSlice(sCube, prevSCube, availableSellers, f) {
+    let activeOrders = 0, delivered = 0, onTime = 0, dispatched = 0, transitCnt = 0, trackingCnt = 0;
+    let overdueOpen = 0, due48h = 0, sumProm = 0, sumAct = 0, sumDisp = 0, sumTrans = 0;
+
+    const byDate = {};
+    const bucketMap = {};
+    const ufSlaMap = {};
+    const storeLead = {};
+
+    availableSellers.forEach(s => {
+      storeLead[s.id] = { dispSum: 0, dispCnt: 0, transSum: 0, transCnt: 0, promSum: 0, delivCnt: 0 };
+    });
+
+    for (let i = 0; i < sCube.length; i++) {
+      const r = sCube[i];
+      const bucket = r[SLA_IDX.BUCKET];
+      const seller = r[SLA_IDX.SELLER];
+      const uf = r[SLA_IDX.UF] || 'N/D';
+      const slaBucket = r[SLA_IDX.SLA_BUCKET];
+
+      const matchSeller = (f.seller === 'ALL' || seller === f.seller);
+      const matchDate = (!f.date || bucket === f.date);
+      const matchUf = (!f.uf || uf === f.uf);
+      const matchBucket = (!f.slaBucket || slaBucket === f.slaBucket);
+
+      const rowActive = r[SLA_IDX.ACTIVE];
+      const rowDeliv = r[SLA_IDX.DELIV];
+      const rowOnTime = r[SLA_IDX.ON_TIME];
+      const rowDisp = r[SLA_IDX.DISP];
+      const rowTrans = r[SLA_IDX.TRANS];
+      const rowTrack = r[SLA_IDX.TRACK];
+      const rowOverdue = r[SLA_IDX.OVERDUE];
+      const rowDue48 = r[SLA_IDX.DUE48];
+      const rowProm = r[SLA_IDX.PROM_SUM];
+      const rowAct = r[SLA_IDX.ACT_SUM];
+      const rowDispSum = r[SLA_IDX.DISP_SUM];
+      const rowTransSum = r[SLA_IDX.TRANS_SUM];
+
+      if (matchSeller && matchDate && matchUf && matchBucket) {
+        activeOrders += rowActive;
+        delivered += rowDeliv;
+        onTime += rowOnTime;
+        dispatched += rowDisp;
+        transitCnt += rowTrans;
+        trackingCnt += rowTrack;
+        overdueOpen += rowOverdue;
+        due48h += rowDue48;
+        sumProm += rowProm;
+        sumAct += rowAct;
+        sumDisp += rowDispSum;
+        sumTrans += rowTransSum;
+      }
+
+      if (matchSeller && matchUf && matchBucket) {
+        if (!byDate[bucket]) byDate[bucket] = { deliv: 0, onTime: 0, prom: 0, act: 0 };
+        byDate[bucket].deliv += rowDeliv;
+        byDate[bucket].onTime += rowOnTime;
+        byDate[bucket].prom += rowProm;
+        byDate[bucket].act += rowAct;
+      }
+
+      if (matchSeller && matchDate && matchUf) {
+        bucketMap[slaBucket] = (bucketMap[slaBucket] || 0) + rowActive;
+      }
+
+      if (matchDate && matchUf && matchBucket && storeLead[seller]) {
+        const st = storeLead[seller];
+        st.delivCnt += rowDeliv;
+        st.dispCnt += rowDisp;
+        st.transCnt += rowTrans;
+        st.promSum += rowProm;
+        st.dispSum += rowDispSum;
+        st.transSum += rowTransSum;
+      }
+
+      if (matchSeller && matchDate && matchBucket) {
+        if (!ufSlaMap[uf]) ufSlaMap[uf] = { uf, delivered: 0, onTime: 0, promSum: 0, actSum: 0, overdue: 0 };
+        ufSlaMap[uf].delivered += rowDeliv;
+        ufSlaMap[uf].onTime += rowOnTime;
+        ufSlaMap[uf].overdue += rowOverdue;
+        ufSlaMap[uf].promSum += rowProm;
+        ufSlaMap[uf].actSum += rowAct;
+      }
+    }
+
+    let prevDelivered = 0, prevOnTime = 0, prevDispatched = 0, prevTransitCnt = 0;
+    let prevSumDisp = 0, prevSumTrans = 0;
+
+    for (let i = 0; i < prevSCube.length; i++) {
+      const r = prevSCube[i];
+      if (
+        (f.seller === 'ALL' || r[SLA_IDX.SELLER] === f.seller) &&
+        (!f.uf || r[SLA_IDX.UF] === f.uf) &&
+        (!f.slaBucket || r[SLA_IDX.SLA_BUCKET] === f.slaBucket)
+      ) {
+        prevDelivered += r[SLA_IDX.DELIV];
+        prevOnTime += r[SLA_IDX.ON_TIME];
+        prevDispatched += r[SLA_IDX.DISP];
+        prevTransitCnt += r[SLA_IDX.TRANS];
+        prevSumDisp += r[SLA_IDX.DISP_SUM];
+        prevSumTrans += r[SLA_IDX.TRANS_SUM];
+      }
+    }
+
+    return {
+      kpis: {
+        activeOrders, delivered, onTime, dispatched, transitCnt, trackingCnt,
+        overdueOpen, due48h, sumProm, sumAct, sumDisp, sumTrans
+      },
+      prevKpis: { prevDelivered, prevOnTime, prevDispatched, prevTransitCnt, prevSumDisp, prevSumTrans },
+      byDate, bucketMap, storeLead, ufSlaMap
+    };
+  }
+
+  function updateSlaKpis(kpis, prevKpis) {
+    const {
+      activeOrders, delivered, onTime, dispatched, transitCnt, trackingCnt,
+      overdueOpen, due48h, sumProm, sumAct, sumDisp, sumTrans
+    } = kpis;
+    const { prevDelivered, prevOnTime, prevDispatched, prevTransitCnt, prevSumDisp, prevSumTrans } = prevKpis;
+
+    const otdPct = delivered > 0 ? (onTime / delivered) * 100 : 0;
+    const prevOtdPct = prevDelivered > 0 ? (prevOnTime / prevDelivered) * 100 : null;
+    const avgProm = delivered > 0 ? sumProm / delivered : 0;
+    const avgAct = delivered > 0 ? sumAct / delivered : 0;
+    const deltaDays = delivered > 0 ? (avgAct - avgProm) : 0;
+    const avgDisp = dispatched > 0 ? sumDisp / dispatched : 0;
+    const prevAvgDisp = prevDispatched > 0 ? prevSumDisp / prevDispatched : null;
+    const avgTrans = transitCnt > 0 ? sumTrans / transitCnt : 0;
+    const prevAvgTrans = prevTransitCnt > 0 ? prevSumTrans / prevTransitCnt : null;
+    const trackingPct = activeOrders > 0 ? (trackingCnt / activeOrders) * 100 : 0;
+
+    animateMetric('slaOtdPct', otdPct, (v) => fmtPct(v, 1));
+    renderDeltaBadge('slaOtdPct', otdPct, prevOtdPct, { isPoints: true });
+    const otdEl = document.getElementById('slaOtdPct');
+    const otdColor = otdPct >= 90 ? 'text-emerald-600' : (otdPct >= 80 ? 'text-amber-600' : 'text-rose-600');
+    otdEl.className = `kpi-value ${otdColor}`;
+    document.getElementById('slaDeliveredSub').textContent = `${fmtInt(onTime)} no prazo de ${fmtInt(delivered)} entregues`;
+
+    document.getElementById('slaActualVsProm').textContent = delivered > 0 ? `${fmtDec(avgAct, 1)}d / ${fmtDec(avgProm, 1)}d` : '- / -';
+
+    const deltaSign = deltaDays > 0 ? '+' : '';
+    const deltaEl = document.getElementById('slaDeltaDays');
+    deltaEl.textContent = delivered > 0 ? `${deltaSign}${fmtDec(deltaDays, 1)} dias` : '-';
+    deltaEl.className = `kpi-value ${deltaDays <= 0 ? 'text-emerald-600' : 'text-rose-600'}`;
+    document.getElementById('slaDeltaHint').textContent = delivered === 0
+      ? 'Sem entregas medidas'
+      : (deltaDays <= 0
+          ? `Folga média de ${fmtDec(Math.abs(deltaDays), 1)}d antes do prazo`
+          : `Estouro médio de ${fmtDec(deltaDays, 1)}d além do prazo`);
+
+    document.getElementById('slaDispatchDays').textContent = dispatched > 0 ? `${fmtDec(avgDisp, 1)} dias` : '- dias';
+    renderDeltaBadge('slaDispatchDays', avgDisp, prevAvgDisp, { invert: true });
+    document.getElementById('slaTrackingPct').textContent = `Rastreio informado: ${fmtPct(trackingPct, 1)}`;
+
+    document.getElementById('slaTransitDays').textContent = transitCnt > 0 ? `${fmtDec(avgTrans, 1)} dias` : '- dias';
+    renderDeltaBadge('slaTransitDays', avgTrans, prevAvgTrans, { invert: true });
+    document.getElementById('slaTransitSub').textContent = `${fmtInt(transitCnt)} entregas c/ rastreio completo`;
+
+    animateMetric('slaOverdueOpen', overdueOpen, fmtInt);
+    document.getElementById('slaDue48hSub').textContent = `${fmtInt(due48h)} pedidos vencem em até 48h`;
+  }
+
+  function renderSlaTrendChart(byDate, f) {
+    const dates = Object.keys(byDate).sort();
+    const displayLabels = formatSeriesLabels(dates);
+    const selDate = f.date;
+
+    syncChart('slaTrend', 'slaTrendChart', {
+      type: 'bar',
+      data: {
+        labels: displayLabels,
+        datasets: [
+          {
+            type: 'bar',
+            label: 'OTD % (No Prazo)',
+            data: dates.map(d => byDate[d].deliv > 0 ? Number(((byDate[d].onTime / byDate[d].deliv) * 100).toFixed(1)) : 0),
+            backgroundColor: dates.map(d => {
+              if (selDate && selDate !== d) return 'rgba(16, 185, 129, 0.18)';
+              return isPartialBucket(d) ? 'rgba(16, 185, 129, 0.40)' : 'rgba(16, 185, 129, 0.72)';
+            }),
+            borderRadius: 4,
+            yAxisID: 'yOtd'
+          },
+          {
+            type: 'line',
+            label: 'Prazo Realizado (dias)',
+            data: dates.map(d => byDate[d].deliv > 0 ? Number((byDate[d].act / byDate[d].deliv).toFixed(1)) : null),
+            borderColor: '#2563eb',
+            backgroundColor: '#2563eb',
+            segment: buildPartialLineSegment(dates),
+            pointRadius: dates.map(d => (selDate && selDate === d) ? 7 : 3),
+            tension: 0.3,
+            yAxisID: 'yDays'
+          },
+          {
+            type: 'line',
+            label: 'Prazo Prometido (dias)',
+            data: dates.map(d => byDate[d].deliv > 0 ? Number((byDate[d].prom / byDate[d].deliv).toFixed(1)) : null),
+            borderColor: '#64748b',
+            borderDash: [4, 4],
+            pointRadius: 2,
+            tension: 0.3,
+            yAxisID: 'yDays'
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('date', dates[els[0].index]); },
+        plugins: { tooltip: { callbacks: { footer: (items) => partialTooltipFooter(items, dates) } } },
+        scales: {
+          yOtd: { type: 'linear', position: 'left', min: 0, max: 100, title: { display: true, text: 'OTD (%)' } },
+          yDays: { type: 'linear', position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Dias Úteis' } }
+        }
+      }
+    });
+  }
+
+  function renderSlaBucketChart(bucketMap, f) {
+    const bucketLabels = Object.keys(bucketMap).sort();
+    const selB = f.slaBucket;
+
+    syncChart('slaBucket', 'slaBucketChart', {
+      type: 'bar',
+      data: {
+        labels: bucketLabels,
+        datasets: [{
+          label: 'Subpedidos',
+          data: bucketLabels.map(b => bucketMap[b]),
+          backgroundColor: bucketLabels.map(b => {
+            const col = SLA_BUCKET_COLORS[b] || '#64748b';
+            return (!selB || selB === b) ? col : hexToRgba(col, 0.22);
+          }),
+          borderRadius: 5
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('slaBucket', bucketLabels[els[0].index]); },
+        plugins: { legend: { display: false } }
+      }
+    });
+  }
+
+  function renderSlaStoreLeadChart(storeLead, f) {
+    const storeIds = Object.keys(storeLead);
+
+    syncChart('slaStoreLead', 'slaStoreLeadChart', {
+      type: 'bar',
+      data: {
+        labels: storeIds,
+        datasets: [
+          {
+            type: 'bar',
+            label: 'Expedição Seller (dias)',
+            data: storeIds.map(id => storeLead[id].dispCnt > 0 ? Number((storeLead[id].dispSum / storeLead[id].dispCnt).toFixed(1)) : 0),
+            backgroundColor: storeIds.map(id => (f.seller === 'ALL' || f.seller === id) ? '#f59e0b' : 'rgba(245, 158, 11, 0.22)'),
+            stack: 'lead'
+          },
+          {
+            type: 'bar',
+            label: 'Trânsito Courier (dias)',
+            data: storeIds.map(id => storeLead[id].transCnt > 0 ? Number((storeLead[id].transSum / storeLead[id].transCnt).toFixed(1)) : 0),
+            backgroundColor: storeIds.map(id => (f.seller === 'ALL' || f.seller === id) ? '#06b6d4' : 'rgba(6, 182, 212, 0.22)'),
+            borderRadius: 4,
+            stack: 'lead'
+          },
+          {
+            type: 'line',
+            label: 'Prometido Médio (dias)',
+            data: storeIds.map(id => storeLead[id].delivCnt > 0 ? Number((storeLead[id].promSum / storeLead[id].delivCnt).toFixed(1)) : null),
+            borderColor: '#1e293b',
+            backgroundColor: '#1e293b',
+            borderDash: [4, 4],
+            pointRadius: 4
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('seller', storeIds[els[0].index]); },
+        scales: {
+          x: { stacked: true, ticks: { font: { size: 10 } } },
+          y: { stacked: true, title: { display: true, text: 'Dias Úteis' } }
+        }
+      }
+    });
+  }
+
+  function renderSlaUfTable(ufSlaMap, f) {
+    const ufList = Object.values(ufSlaMap)
+      .filter(u => u.delivered > 0 || u.overdue > 0)
+      .map(u => {
+        u.promised = u.delivered > 0 ? u.promSum / u.delivered : 0;
+        u.actual = u.delivered > 0 ? u.actSum / u.delivered : 0;
+        u.delta = u.delivered > 0 ? (u.actual - u.promised) : 0;
+        u.otd = u.delivered > 0 ? (u.onTime / u.delivered) * 100 : 0;
+        return u;
+      });
+
+    const { key, dir } = sortConfig.slaUf;
+    ufList.sort((a, b) => compareSortValues(a, b, key, dir));
+
+    const tbody = document.getElementById('slaUfTableBody');
+    if (!ufList.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="py-6 text-center text-slate-400">Sem registros logísticos para os filtros atuais.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = ufList.slice(0, 15).map(u => {
+      const isSelected = f.uf === u.uf;
+      const isDimmed = f.uf && !isSelected;
+      const otdColor = u.otd >= 90 ? 'bg-emerald-500' : (u.otd >= 80 ? 'bg-amber-500' : 'bg-rose-500');
+      const deltaLabel = u.delivered > 0 ? `${u.delta > 0 ? '+' : ''}${fmtDec(u.delta, 1)}d` : '-';
+      const deltaClass = u.delta <= 0 ? 'text-emerald-600 bg-emerald-50' : 'text-rose-600 bg-rose-50';
+
+      return `
+        <tr onclick="toggleFilter('uf', '${escJs(u.uf)}')"
+            class="cursor-pointer transition ${isSelected ? 'bg-blue-50 ring-1 ring-inset ring-blue-300' : 'hover:bg-slate-50'} ${isDimmed ? 'opacity-40' : ''}">
+          <td class="py-2 pr-2 font-bold text-slate-800">${escHtml(u.uf)}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${fmtInt(u.delivered)}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${u.delivered > 0 ? fmtDec(u.promised, 1) + 'd' : '-'}</td>
+          <td class="py-2 px-2 text-right font-semibold text-slate-800">${u.delivered > 0 ? fmtDec(u.actual, 1) + 'd' : '-'}</td>
+          <td class="py-2 px-2 text-right"><span class="px-2 py-0.5 rounded-md text-xs font-bold ${deltaClass}">${deltaLabel}</span></td>
+          <td class="py-2 px-2">
+            <div class="flex items-center gap-2">
+              <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                <div class="data-bar-fill ${otdColor} h-2 rounded-full" style="width: ${Math.min(100, u.otd)}%"></div>
+              </div>
+              <span class="text-xs font-semibold text-slate-700 w-10 text-right">${u.delivered > 0 ? fmtPct(u.otd, 0) : '-'}</span>
+            </div>
+          </td>
+          <td class="py-2 pl-2 text-right font-bold ${u.overdue > 0 ? 'text-rose-600' : 'text-slate-400'}">${fmtInt(u.overdue)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderSlaTab() {
+    const f = filterState;
+    const agg = aggregateSlaSlice(
+      rawPayload.slaCube || [],
+      rawPayload.prevSlaCube || [],
+      rawPayload.availableSellers || [],
+      f
+    );
+
+    updateSlaKpis(agg.kpis, agg.prevKpis);
+    renderSlaTrendChart(agg.byDate, f);
+    renderSlaBucketChart(agg.bucketMap, f);
+    renderSlaStoreLeadChart(agg.storeLead, f);
+    renderSlaUfTable(agg.ufSlaMap, f);
+  }
+</script>

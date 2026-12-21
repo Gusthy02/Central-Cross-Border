@@ -1,0 +1,287 @@
+<!-- =========================================================================
+     ABA 2: VENDAS & OPERAÇÃO (ROLAGEM ÚNICA ORGANIZADA POR SEÇÕES)
+     Controlador JS: Scripts_VendasTrafego.html
+     ========================================================================= -->
+<main id="tab_sales" role="tabpanel" aria-labelledby="tabBtn_sales" class="hidden space-y-5">
+
+  <!-- 1. BARRA DE REGIME COMERCIAL (PROCESSADOS vs CAPTADOS) -->
+  <section aria-label="Regime comercial de vendas" class="panel-card !py-3 !px-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+    <div class="flex flex-wrap items-center gap-3">
+      <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Regime Comercial:</span>
+      <div role="group" aria-label="Alternar entre pedidos processados e captados" class="segmented-group">
+        <button type="button" onclick="setOrderViewMode('PROC')" id="orderModeBtn_PROC" class="px-3 py-1.5 text-xs font-semibold rounded-md bg-blue-600 text-white shadow-sm transition">
+          Processados (Pagto. Aprovado)
+        </button>
+        <button type="button" onclick="setOrderViewMode('CAPT')" id="orderModeBtn_CAPT" class="px-3 py-1.5 text-xs font-semibold rounded-md text-slate-600 hover:text-slate-900 transition">
+          Captados (Checkout)
+        </button>
+      </div>
+      <p id="orderModeSubtitle" class="panel-subtitle">
+        Exibindo pedidos por data de aprovação de pagamento
+      </p>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2">
+      <span id="approvalRateBadge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums">
+        Taxa de Aprovação: -
+      </span>
+    </div>
+  </section>
+
+  <!-- Alerta condicional quando ORDERS_PROC ainda não foi populado -->
+  <div id="procEmptyAlert" role="alert" class="hidden bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-xl text-xs flex flex-wrap items-center justify-between gap-2">
+    <span>
+      <strong>Atenção:</strong> O bloco <code>ORDERS_PROC</code> ainda não retornou linhas para este período. Execute <code>executarAtualizacaoDiariaBQ()</code> no <strong>AgendadorETL.gs</strong> uma vez para popular os novos blocos, ou alterne temporariamente para <strong>Captados</strong>.
+    </span>
+    <button type="button" onclick="setOrderViewMode('CAPT')" class="px-2.5 py-1 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-900 font-semibold transition">
+      Ver Captados
+    </button>
+  </div>
+
+  <!-- 2. INDICADORES PRINCIPAIS (6 KPIs — IDENTIDADE VISUAL UNIFORME) -->
+  <section aria-label="Indicadores principais de vendas" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+    <article class="kpi-card kpi-card-base animate-enter delay-1 border-t-slate-300">
+      <p class="kpi-label">Visitas (Sessões)</p>
+      <p class="kpi-value text-slate-900" id="kpiSessions">0</p>
+      <p class="kpi-sub" id="kpiVisitors">0 usuários</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-2 border-t-slate-300">
+      <p class="kpi-label" id="kpiConvLabel">Conversão Processada</p>
+      <p class="kpi-value text-slate-900" id="kpiConvRate">0,00%</p>
+      <p class="kpi-sub" id="kpiOrdersSub">0 aprovados</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-3 border-t-[#0086ff]">
+      <p class="kpi-label" id="kpiGmvLabel">GMV Processado</p>
+      <p class="kpi-value text-[#0086ff]" id="kpiGmv">R$ 0,00</p>
+      <p class="kpi-sub" id="kpiTicket">Ticket médio: R$ 0,00</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-4 border-t-emerald-500">
+      <p class="kpi-label" id="kpiNetLabel">Receita Líquida Processada</p>
+      <p class="kpi-value text-emerald-700" id="kpiNetRev">R$ 0,00</p>
+      <p class="kpi-sub" id="kpiFreeShip">Frete grátis: 0,0%</p>
+    </article>
+
+    <article role="button" tabindex="0" onclick="switchTab('promo')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();switchTab('promo');}" title="Clique para abrir detalhes na aba de Promoções & Rebate" class="kpi-card kpi-card-base cursor-pointer animate-enter delay-5 border-t-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400">
+      <p class="kpi-label">Total em Descontos ↗</p>
+      <p class="kpi-value text-amber-600" id="kpiDiscount">R$ 0,00</p>
+      <p class="kpi-sub" id="kpiDiscountMeta">0,0% do GMV</p>
+    </article>
+
+    <article role="button" tabindex="0" onclick="switchTab('sla')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();switchTab('sla');}" title="Clique para abrir detalhes na aba de Prazos & SLA" class="kpi-card kpi-card-base cursor-pointer animate-enter delay-6 border-t-rose-400 focus:outline-none focus:ring-2 focus:ring-rose-400">
+      <p class="kpi-label">Prazo Prometido &amp; SLA ↗</p>
+      <p class="kpi-value text-slate-900" id="kpiSla">- dias</p>
+      <p class="text-xs mt-1" id="kpiCancelOverdue">Canc.: 0,0% • Atrasos: 0</p>
+    </article>
+  </section>
+
+  <!-- 2.5 FUNIL COMERCIAL REALIZADO vs. META OFICIAL PMT -->
+  <section id="salesPmtFunnelSection" aria-label="Funil comercial realizado versus meta PMT" class="hidden panel-card !py-3.5 !px-4 space-y-3">
+    <header class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="inline-block w-2 h-2 rounded-full bg-[#0086ff]"></span>
+        <h2 class="panel-title">Funil Comercial: Realizado vs. Meta Oficial PMT</h2>
+        <span id="salesPmtScopeBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 tabular-nums">
+          Dias fechados até D-1 • Líq. Cancelados
+        </span>
+      </div>
+      <span id="salesPmtGapHint" class="text-xs font-semibold text-slate-600 tabular-nums">-</span>
+    </header>
+    <div id="salesPmtFunnelGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3"></div>
+  </section>
+
+  <!-- DIVISOR DE SEÇÃO 1: PERFORMANCE POR SELLER & RITMO DIÁRIO -->
+  <div class="pt-2 flex items-center gap-3">
+    <span class="text-[11px] font-bold uppercase tracking-widest text-slate-400">Sellers &amp; Evolução Temporal</span>
+    <div class="h-px flex-1 bg-slate-200/80"></div>
+  </div>
+
+  <!-- 3. EVOLUÇÃO TEMPORAL + DISTRIBUIÇÃO POR ETAPA -->
+  <section aria-label="Evolução temporal e etapas dos pedidos" class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+    <article class="panel-card lg:col-span-2">
+      <header class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+          <h2 id="dailyChartTitle" class="panel-title">Evolução Diária (Clique em um dia para filtrar)</h2>
+          <p id="dailyChartHint" class="panel-subtitle">Exibindo série completa do período</p>
+        </div>
+        <div role="group" aria-label="Métrica da evolução temporal" class="segmented-group text-xs">
+          <button type="button" onclick="setDailyMetric('gmv')" id="metricBtn_gmv" class="px-2.5 py-1 rounded-md font-semibold bg-white text-blue-600 shadow-sm transition">GMV &amp; Líquida</button>
+          <button type="button" onclick="setDailyMetric('orders')" id="metricBtn_orders" class="px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition">Subpedidos</button>
+          <button type="button" onclick="setDailyMetric('discount')" id="metricBtn_discount" class="px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition">% Desconto</button>
+        </div>
+      </header>
+      <div class="h-72"><canvas id="dailyChart" aria-label="Gráfico de evolução diária de vendas"></canvas></div>
+    </article>
+
+    <article class="panel-card">
+      <header class="mb-3">
+        <h2 id="stepChartTitle" class="panel-title">Subpedidos Processados por Etapa</h2>
+        <p class="panel-subtitle">Clique em uma fatia para filtrar a etapa</p>
+      </header>
+      <div class="h-72"><canvas id="stepChart" aria-label="Gráfico de rosca de subpedidos por etapa"></canvas></div>
+    </article>
+  </section>
+
+  <!-- 4. MATRIZ COMPARATIVA DOS SELLERS CROSS BORDER -->
+  <section id="storeComparisonSection" aria-labelledby="storeMatrixTitle" class="panel-card animate-enter">
+    <header class="mb-3">
+      <h2 class="panel-title" id="storeMatrixTitle">Matriz Comparativa de Sellers Cross Border (Pedidos Processados)</h2>
+      <p class="panel-subtitle">Clique em um seller para cruzar todos os gráficos e tabelas</p>
+    </header>
+
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col" class="py-2 pr-3 sortable" onclick="sortTable('stores', 'id')">Seller</th>
+            <th scope="col" class="py-2 px-3 text-right sortable" onclick="sortTable('stores', 'sessions')">Visitas</th>
+            <th scope="col" class="py-2 px-3 text-right sortable" onclick="sortTable('stores', 'orders')" id="thStoreOrders">Subpedidos (Proc.)</th>
+            <th scope="col" class="py-2 px-3 text-right sortable" onclick="sortTable('stores', 'conv')">Conversão</th>
+            <th scope="col" class="py-2 px-3 text-right sortable" onclick="sortTable('stores', 'approval')">% Aprov.</th>
+            <th scope="col" class="py-2 px-3 text-right sortable" onclick="sortTable('stores', 'gmv')" id="thStoreGmv">GMV Proc. ▾</th>
+            <th scope="col" class="py-2 px-3 text-right sortable" onclick="sortTable('stores', 'metaGmv')">Meta PMT</th>
+            <th scope="col" class="py-2 px-3 text-right sortable" onclick="sortTable('stores', 'metaAttain')">% Meta</th>
+            <th scope="col" class="py-2 px-3 w-36">Participação</th>
+            <th scope="col" class="py-2 pl-3 text-right sortable" onclick="sortTable('stores', 'net')">Receita Líquida</th>
+          </tr>
+        </thead>
+        <tbody id="storeComparisonBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- DIVISOR DE SEÇÃO 2: CANAIS, REGIÕES & CALENDÁRIO COMERCIAL -->
+  <div class="pt-2 flex items-center gap-3">
+    <span class="text-[11px] font-bold uppercase tracking-widest text-slate-400">Canais, Geografia &amp; Calendário Comercial</span>
+    <div class="h-px flex-1 bg-slate-200/80"></div>
+  </div>
+
+  <!-- 5. GEOGRAFIA (UF) + CANAIS COMERCIAIS APOLO -->
+  <section aria-label="Distribuição geográfica e canais de venda" class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+    <article class="panel-card lg:col-span-7">
+      <header class="mb-3">
+        <h2 id="ufChartTitle" class="panel-title">Top 10 Estados (UF) por GMV Processado</h2>
+        <p class="panel-subtitle">Clique em uma barra para cruzar etapas, canais, categorias, prazos e promoções</p>
+      </header>
+      <div class="h-72"><canvas id="ufChart" aria-label="Gráfico dos 10 principais estados por GMV"></canvas></div>
+    </article>
+
+    <article class="panel-card lg:col-span-5">
+      <header class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+          <h2 class="panel-title">Canais de Venda &amp; Ticket Regional</h2>
+          <p id="channelSubtitleHint" class="panel-subtitle">Abertura comercial (Orgânico, Mídia, CRM, B2B, MVC)</p>
+        </div>
+        <div role="group" aria-label="Granularidade de canais de venda" class="segmented-group text-[11px]">
+          <button type="button" onclick="setChannelGranularity('MACRO')" id="chGranBtn_MACRO" class="px-2 py-0.5 rounded font-semibold bg-white text-blue-600 shadow-sm transition">Macrocanal</button>
+          <button type="button" onclick="setChannelGranularity('SUB')" id="chGranBtn_SUB" class="px-2 py-0.5 rounded font-semibold text-slate-600 hover:text-slate-900 transition">Subcanal</button>
+        </div>
+      </header>
+
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col" class="py-2 pr-2" id="thChannelCol">Canal Parceiro</th>
+              <th scope="col" class="py-2 px-2 text-right">Pedidos</th>
+              <th scope="col" class="py-2 px-2 text-right">GMV</th>
+              <th scope="col" class="py-2 px-2 text-right">Meta PMT</th>
+              <th scope="col" class="py-2 px-2 text-right">% Meta</th>
+              <th scope="col" class="py-2 pl-2 w-20">Share</th>
+            </tr>
+          </thead>
+          <tbody id="channelTableBody"></tbody>
+        </table>
+      </div>
+
+      <div id="subChannelDrillBox" class="hidden mb-4 pt-2 border-t border-slate-100">
+        <h3 id="subChannelDrillTitle" class="text-[11px] font-bold uppercase tracking-wider text-[#0086ff] mb-1.5">Subcanais do Canal Selecionado</h3>
+        <div id="subChannelPills" class="flex flex-wrap gap-1.5"></div>
+      </div>
+
+      <h3 class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">Destaques de Ticket Médio por UF</h3>
+      <div id="ufTicketPills" class="flex flex-wrap gap-1.5"></div>
+    </article>
+  </section>
+
+  <!-- 5.5 CALENDÁRIO COMERCIAL PMT: CAMPANHAS & EVENTOS vs. REALIZADO -->
+  <section id="salesPmtCampaignSection" aria-labelledby="salesPmtCampaignTitle" class="hidden panel-card">
+    <header class="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <div>
+        <h2 id="salesPmtCampaignTitle" class="panel-title">Calendário Comercial (PMT): Eventos &amp; Campanhas vs. Realizado</h2>
+        <p id="salesPmtCampaignHint" class="panel-subtitle">Atingimento em dias fechados (até D-1, líquido de cancelados) por janela comercial (Pay Day, Faz um 21, Data Dupla e Semanas)</p>
+      </div>
+      <span id="salesPmtEventsMixBadge" class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200 tabular-nums">
+        Eventos: -
+      </span>
+    </header>
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <div class="lg:col-span-5 h-64">
+        <canvas id="salesPmtCampaignChart" aria-label="Gráfico comparando GMV realizado versus meta por campanha PMT"></canvas>
+      </div>
+      <div class="lg:col-span-7 table-scroll">
+        <table class="data-table text-xs">
+          <thead>
+            <tr>
+              <th scope="col" class="py-2 pr-2">Campanha / Ciclo</th>
+              <th scope="col" class="py-2 px-2 text-right">Dias Fech.</th>
+              <th scope="col" class="py-2 px-2 text-right">GMV Real. (D-1)</th>
+              <th scope="col" class="py-2 px-2 text-right">Meta PMT (D-1)</th>
+              <th scope="col" class="py-2 px-2 text-right">% Meta</th>
+              <th scope="col" class="py-2 pl-2 text-right">Gap (R$)</th>
+            </tr>
+          </thead>
+          <tbody id="salesPmtCampaignBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- DIVISOR DE SEÇÃO 3: GIRO DE SORTIMENTO (CATEGORIAS & SKUs) -->
+  <div class="pt-2 flex items-center gap-3">
+    <span class="text-[11px] font-bold uppercase tracking-widest text-slate-400">Giro Comercial de Categorias &amp; SKUs</span>
+    <div class="h-px flex-1 bg-slate-200/80"></div>
+  </div>
+
+  <!-- 6. GIRO COMERCIAL APOLO: TOP CATEGORIAS + TOP SKUs VENDIDOS -->
+  <section aria-label="Giro comercial por categoria e SKU" class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+    <article class="panel-card lg:col-span-5">
+      <header class="mb-3">
+        <h2 class="panel-title">Top 10 Categorias por Vendas</h2>
+        <p class="panel-subtitle">Clique em uma categoria para filtrar SKUs, Catálogo, Cancelamentos e Rebate</p>
+      </header>
+      <div class="h-80"><canvas id="salesCatChart" aria-label="Gráfico das 10 principais categorias vendidas"></canvas></div>
+    </article>
+
+    <article class="panel-card lg:col-span-7">
+      <header class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+          <h2 class="panel-title">Top SKUs Mais Vendidos no Período</h2>
+          <p class="panel-subtitle">Clique em um produto para isolar sua categoria ou pesquise por Navigation ID / título</p>
+        </div>
+        <label for="soldSkuSearch" class="sr-only">Buscar SKU, produto, canal ou categoria</label>
+        <input type="search" id="soldSkuSearch" oninput="renderApoloSalesSection()" placeholder="Buscar SKU, produto, canal ou categoria..." class="ui-input border rounded-lg px-3 py-1.5 text-xs w-64">
+      </header>
+
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col" class="py-2 pr-2 sortable" onclick="sortTable('soldSkus', 'seller_id')">Seller</th>
+              <th scope="col" class="py-2 px-2 sortable" onclick="sortTable('soldSkus', 'sku')">SKU (Nav ID)</th>
+              <th scope="col" class="py-2 px-2 sortable" onclick="sortTable('soldSkus', 'product_title')">Produto</th>
+              <th scope="col" class="py-2 px-2 sortable" onclick="sortTable('soldSkus', 'top_channel')">Canal Principal</th>
+              <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('soldSkus', 'orders')">Pedidos</th>
+              <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('soldSkus', 'units')">Itens</th>
+              <th scope="col" class="py-2 pl-2 text-right sortable" onclick="sortTable('soldSkus', 'valor_venda')">Valor Venda ▾</th>
+            </tr>
+          </thead>
+          <tbody id="topSoldSkusBody"></tbody>
+        </table>
+      </div>
+    </article>
+  </section>
+
+</main>

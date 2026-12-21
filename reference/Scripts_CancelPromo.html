@@ -1,0 +1,1157 @@
+<script>
+  // =========================================================================
+  // 1. MAPAS DE ÍNDICES E CONSTANTES VISUAIS (ABAS 5 E 6)
+  //    Reutiliza ORD_IDX, CLS_MODE_BTN_ON, CLS_MODE_BTN_OFF, CLS_METRIC_BTN_ON,
+  //    CLS_METRIC_BTN_OFF, onChartHoverCursor, setSegmentButtonState e
+  //    compareSortValues definidos em Scripts_VendasTrafego.html
+  // =========================================================================
+  const CANC_IDX = Object.freeze({
+    BUCKET: 0, SELLER: 1, STAGE: 2, UF: 3, REASON: 4,
+    CATEGORY: 5, TICKETS: 6, UNITS: 7, EST_GMV: 8
+  });
+
+  const PROMO_IDX = Object.freeze({
+    BUCKET: 0, SELLER: 1, TYPE: 2, CAMPAIGN: 3, CATEGORY: 4,
+    UF: 5, SALES_CHANNEL: 6, ORDER_STATUS: 7,
+    ORDERS: 8, UNITS: 9, GMV: 10, DISC: 11, REBATE: 12, SELLER_COST: 13
+  });
+
+  const CLS_PROMO_SCOPE_ACT_ON = 'px-3 py-1 text-xs font-semibold rounded-md bg-emerald-600 text-white shadow-sm transition';
+  const CLS_PROMO_SCOPE_ALL_ON = 'px-3 py-1 text-xs font-semibold rounded-md bg-blue-600 text-white shadow-sm transition';
+  const CLS_PROMO_SCOPE_OFF = 'px-3 py-1 text-xs font-semibold rounded-md text-slate-600 hover:text-slate-900 transition';
+
+  let promoLifecycleFilter = 'ALL';
+
+  const PROMO_LIFE_META = Object.freeze({
+    ACTIVE:  { label: 'Ativa',        order: 1, badgeCls: 'bg-emerald-50 text-emerald-700 border-emerald-200', btnOn: 'px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-600 text-white shadow-sm transition' },
+    PENDING: { label: 'Em Aprovação', order: 2, badgeCls: 'bg-amber-50 text-amber-700 border-amber-200',       btnOn: 'px-3 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-white shadow-sm transition' },
+    ENDED:   { label: 'Encerrada',    order: 3, badgeCls: 'bg-slate-100 text-slate-600 border-slate-200',      btnOn: 'px-3 py-1.5 text-xs font-semibold rounded-md bg-slate-700 text-white shadow-sm transition' }
+  });
+
+  // =========================================================================
+  // 2. CONTROLES DA ABA 6 (STATUS DA CAMPANHA, ESCOPO E MODO DO GRÁFICO)
+  // =========================================================================
+  function setPromoLifecycleFilter(status) {
+    promoLifecycleFilter = status;
+    setSegmentButtonState('promoLifeBtn_ALL', status === 'ALL', CLS_MODE_BTN_ON, CLS_MODE_BTN_OFF);
+    ['ACTIVE', 'PENDING', 'ENDED'].forEach(key => {
+      setSegmentButtonState('promoLifeBtn_' + key, status === key, PROMO_LIFE_META[key].btnOn, CLS_MODE_BTN_OFF);
+    });
+    renderPromoTab();
+  }
+
+  function setPromoOrderScope(scope) {
+    promoOrderScope = scope;
+    const isAct = scope === 'ACTIVE';
+
+    setSegmentButtonState('promoScopeBtn_ACTIVE', isAct, CLS_PROMO_SCOPE_ACT_ON, CLS_PROMO_SCOPE_OFF);
+    setSegmentButtonState('promoScopeBtn_ALL', !isAct, CLS_PROMO_SCOPE_ALL_ON, CLS_PROMO_SCOPE_OFF);
+
+    const hintEl = document.getElementById('promoScopeHint');
+    if (hintEl) {
+      hintEl.textContent = isAct
+        ? 'Considerando pedidos aprovados/entregues sem cancelamento posterior'
+        : 'Considerando todos os pedidos aprovados (inclui cancelados pós-aprovação)';
+    }
+
+    renderPromoTab();
+  }
+
+  function setPromoChartMode(mode) {
+    promoChartMode = mode;
+    ['funding', 'gmv'].forEach(m => {
+      setSegmentButtonState('promoChartBtn_' + m, m === mode, CLS_METRIC_BTN_ON, CLS_METRIC_BTN_OFF);
+    });
+    renderPromoTab();
+  }
+
+  // =========================================================================
+  // 3. ABA 5: CANCELAMENTOS & REEMBOLSOS (GIBA) — AGREGAÇÃO E RENDERIZAÇÃO
+  // =========================================================================
+  function aggregateCancelSlice(cCube, prevCCube, oCube, f) {
+    let refSubOrders = 0;
+    let refGmv = 0;
+
+    for (let i = 0; i < oCube.length; i++) {
+      const o = oCube[i];
+      const subCh = o[ORD_IDX.SUB_CHANNEL] || o[ORD_IDX.CHANNEL];
+      if (
+        (f.seller === 'ALL' || o[ORD_IDX.SELLER] === f.seller) &&
+        (!f.date || o[ORD_IDX.BUCKET] === f.date) &&
+        (!f.uf || o[ORD_IDX.UF] === f.uf) &&
+        (!f.salesChannel || o[ORD_IDX.CHANNEL] === f.salesChannel) &&
+        (!f.subChannel || subCh === f.subChannel)
+      ) {
+        refSubOrders += o[ORD_IDX.ORDERS];
+        refGmv += o[ORD_IDX.GMV];
+      }
+    }
+
+    let totalTickets = 0, totalUnits = 0, totalGmvEst = 0;
+    let stageAllTotal = 0, preTickets = 0, transitTickets = 0, postDelivTickets = 0;
+
+    const byDate = {};
+    const byStage = {};
+    const byReason = {};
+    const byCat = {};
+    const byUf = {};
+
+    for (let i = 0; i < cCube.length; i++) {
+      const r = cCube[i];
+      const bucket = r[CANC_IDX.BUCKET];
+      const seller = r[CANC_IDX.SELLER];
+      const stage = r[CANC_IDX.STAGE];
+      const uf = r[CANC_IDX.UF];
+      const reason = r[CANC_IDX.REASON];
+      const cat = r[CANC_IDX.CATEGORY];
+      const tickets = r[CANC_IDX.TICKETS];
+      const units = r[CANC_IDX.UNITS];
+      const estGmv = r[CANC_IDX.EST_GMV];
+
+      const matchSeller = (f.seller === 'ALL' || seller === f.seller);
+      const matchDate   = (!f.date || bucket === f.date);
+      const matchStage  = (!f.cancelStage || stage === f.cancelStage);
+      const matchUf     = (!f.uf || uf === f.uf);
+      const matchReason = (!f.cancelReason || reason === f.cancelReason);
+      const matchCat    = (!f.category || cat === f.category);
+
+      if (matchSeller && matchDate && matchStage && matchUf && matchReason && matchCat) {
+        totalTickets += tickets;
+        totalUnits += units;
+        totalGmvEst += estGmv;
+      }
+
+      if (matchSeller && matchDate && matchUf && matchReason && matchCat) {
+        byStage[stage] = (byStage[stage] || 0) + tickets;
+        stageAllTotal += tickets;
+        if (stage.startsWith('1.')) preTickets += tickets;
+        else if (stage.startsWith('2.')) transitTickets += tickets;
+        else postDelivTickets += tickets;
+      }
+
+      if (matchSeller && matchStage && matchUf && matchReason && matchCat) {
+        if (!byDate[bucket]) byDate[bucket] = { tickets: 0, units: 0, gmv: 0 };
+        byDate[bucket].tickets += tickets;
+        byDate[bucket].units += units;
+        byDate[bucket].gmv += estGmv;
+      }
+
+      if (matchSeller && matchDate && matchStage && matchUf && matchCat) {
+        if (!byReason[reason]) byReason[reason] = { tickets: 0, units: 0, gmv: 0 };
+        byReason[reason].tickets += tickets;
+        byReason[reason].units += units;
+        byReason[reason].gmv += estGmv;
+      }
+
+      if (matchSeller && matchDate && matchStage && matchUf && matchReason) {
+        if (!byCat[cat]) byCat[cat] = { category: cat, tickets: 0, units: 0, gmv: 0 };
+        byCat[cat].tickets += tickets;
+        byCat[cat].units += units;
+        byCat[cat].gmv += estGmv;
+      }
+
+      if (matchSeller && matchDate && matchStage && matchReason && matchCat) {
+        if (!byUf[uf]) byUf[uf] = { tickets: 0, gmv: 0 };
+        byUf[uf].tickets += tickets;
+        byUf[uf].gmv += estGmv;
+      }
+    }
+
+    let prevTickets = 0, prevUnits = 0, prevGmvEst = 0;
+    for (let i = 0; i < prevCCube.length; i++) {
+      const r = prevCCube[i];
+      if (
+        (f.seller === 'ALL' || r[CANC_IDX.SELLER] === f.seller) &&
+        (!f.cancelStage || r[CANC_IDX.STAGE] === f.cancelStage) &&
+        (!f.uf || r[CANC_IDX.UF] === f.uf) &&
+        (!f.cancelReason || r[CANC_IDX.REASON] === f.cancelReason) &&
+        (!f.category || r[CANC_IDX.CATEGORY] === f.category)
+      ) {
+        prevTickets += r[CANC_IDX.TICKETS];
+        prevUnits += r[CANC_IDX.UNITS];
+        prevGmvEst += r[CANC_IDX.EST_GMV];
+      }
+    }
+
+    const sortedReasonsAll = Object.entries(byReason).sort((a, b) => b[1].tickets - a[1].tickets);
+
+    return {
+      refSubOrders, refGmv,
+      kpis: { totalTickets, totalUnits, totalGmvEst, stageAllTotal, preTickets, transitTickets, postDelivTickets },
+      prevKpis: { prevTickets, prevUnits, prevGmvEst },
+      byDate, byStage, byReason, sortedReasonsAll, byCat, byUf
+    };
+  }
+
+  function updateCancelKpis(agg, f) {
+    const { refSubOrders, refGmv, kpis, prevKpis, byReason, sortedReasonsAll } = agg;
+    const { totalTickets, totalUnits, totalGmvEst, stageAllTotal, preTickets, transitTickets, postDelivTickets } = kpis;
+
+    const ticketRatePct = refSubOrders > 0 ? (totalTickets / refSubOrders) * 100 : 0;
+    const gmvLossPct = refGmv > 0 ? (totalGmvEst / refGmv) * 100 : 0;
+    const unitsPerTicket = totalTickets > 0 ? (totalUnits / totalTickets) : 0;
+    const prePct = stageAllTotal > 0 ? (preTickets / stageAllTotal) * 100 : 0;
+    const postPct = stageAllTotal > 0 ? ((transitTickets + postDelivTickets) / stageAllTotal) * 100 : 0;
+    const denomLabel = orderViewMode === 'PROC' ? 'proc.' : 'capt.';
+
+    animateMetric('cancKpiTickets', totalTickets, fmtInt);
+    renderDeltaBadge('cancKpiTickets', totalTickets, prevKpis.prevTickets, { invert: true });
+    document.getElementById('cancKpiRateSub').textContent = `${fmtPct(ticketRatePct, 2)} dos subpedidos (${denomLabel})`;
+
+    animateMetric('cancKpiUnits', totalUnits, fmtInt);
+    renderDeltaBadge('cancKpiUnits', totalUnits, prevKpis.prevUnits, { invert: true });
+    document.getElementById('cancKpiUnitsSub').textContent = `${fmtDec(unitsPerTicket, 2)} itens por ticket`;
+
+    animateMetric('cancKpiGmv', totalGmvEst, fmtBRL);
+    renderDeltaBadge('cancKpiGmv', totalGmvEst, prevKpis.prevGmvEst, { invert: true });
+    document.getElementById('cancKpiGmvShare').textContent = `${fmtPct(gmvLossPct, 2)} do GMV (${denomLabel})`;
+
+    animateMetric('cancKpiPrePct', prePct, (v) => fmtPct(v, 1));
+    document.getElementById('cancKpiPreSub').textContent = `${fmtInt(preTickets)} tickets na expedição`;
+
+    animateMetric('cancKpiPostPct', postPct, (v) => fmtPct(v, 1));
+    document.getElementById('cancKpiPostSub').textContent = `${fmtInt(transitTickets)} trânsito • ${fmtInt(postDelivTickets)} devol.`;
+
+    const topReasonEntry = f.cancelReason && byReason[f.cancelReason]
+      ? [f.cancelReason, byReason[f.cancelReason]]
+      : sortedReasonsAll[0];
+
+    const reasonEl = document.getElementById('cancKpiTopReason');
+    if (topReasonEntry) {
+      const sumReasonTickets = sortedReasonsAll.reduce((acc, [, v]) => acc + v.tickets, 0);
+      const topShare = sumReasonTickets > 0 ? (topReasonEntry[1].tickets / sumReasonTickets) * 100 : 0;
+      reasonEl.textContent = topReasonEntry[0];
+      reasonEl.title = topReasonEntry[0];
+      document.getElementById('cancKpiTopReasonSub').textContent =
+        `${fmtInt(topReasonEntry[1].tickets)} tickets (${fmtPct(topShare, 1)})`;
+    } else {
+      reasonEl.textContent = 'Sem registros';
+      reasonEl.title = '';
+      document.getElementById('cancKpiTopReasonSub').textContent = '0 tickets no filtro';
+    }
+  }
+
+  function renderCancelTrendChart(byDate, f) {
+    const dates = Object.keys(byDate).sort();
+    const displayLabels = formatSeriesLabels(dates);
+    const selDate = f.date;
+
+    syncChart('cancelTrend', 'cancelTrendChart', {
+      type: 'bar',
+      data: {
+        labels: displayLabels,
+        datasets: [
+          {
+            type: 'bar',
+            label: 'Tickets c/ Reembolso',
+            data: dates.map(d => byDate[d].tickets),
+            backgroundColor: dates.map(d => {
+              if (selDate && selDate !== d) return 'rgba(225, 29, 72, 0.18)';
+              return isPartialBucket(d) ? 'rgba(225, 29, 72, 0.42)' : 'rgba(225, 29, 72, 0.78)';
+            }),
+            borderRadius: 4,
+            yAxisID: 'yTickets'
+          },
+          {
+            type: 'line',
+            label: 'GMV Reembolsado Est. (R$)',
+            data: dates.map(d => Number(byDate[d].gmv.toFixed(2))),
+            borderColor: '#1e293b',
+            backgroundColor: '#1e293b',
+            segment: buildPartialLineSegment(dates),
+            pointRadius: dates.map(d => (selDate && selDate === d) ? 7 : 3),
+            tension: 0.3,
+            yAxisID: 'yGmv'
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('date', dates[els[0].index]); },
+        plugins: { tooltip: { callbacks: { footer: (items) => partialTooltipFooter(items, dates) } } },
+        scales: {
+          yTickets: { type: 'linear', position: 'left', title: { display: true, text: 'Tickets' } },
+          yGmv: { type: 'linear', position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'GMV Est. (R$)' } }
+        }
+      }
+    });
+  }
+
+  function renderCancelStageChart(byStage, stageAllTotal, f) {
+    const stageLabels = Object.keys(byStage).sort();
+    const selStage = f.cancelStage;
+
+    syncChart('cancelStage', 'cancelStageChart', {
+      type: 'doughnut',
+      data: {
+        labels: stageLabels,
+        datasets: [{
+          data: stageLabels.map(l => byStage[l]),
+          backgroundColor: stageLabels.map((l, idx) => {
+            const base = CANCEL_STAGE_COLORS[l] || PALETTE[idx % PALETTE.length];
+            return (!selStage || selStage === l) ? base : hexToRgba(base, 0.22);
+          }),
+          offset: stageLabels.map(l => (selStage && selStage === l) ? 14 : 0),
+          borderWidth: 2,
+          borderColor: '#ffffff'
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: '60%',
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('cancelStage', stageLabels[els[0].index]); },
+        plugins: {
+          legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => ` ${ctx.label}: ${fmtInt(ctx.raw)} tickets (${stageAllTotal > 0 ? ((ctx.raw / stageAllTotal) * 100).toFixed(1) : 0}%)`
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function renderCancelReasonChart(sortedReasonsAll, f) {
+    const topReasons = sortedReasonsAll.slice(0, 10);
+    const reasonLabels = topReasons.map(e => e[0]);
+    const selReason = f.cancelReason;
+
+    syncChart('cancelReason', 'cancelReasonChart', {
+      type: 'bar',
+      data: {
+        labels: reasonLabels,
+        datasets: [{
+          label: 'Tickets de Cancelamento',
+          data: topReasons.map(e => e[1].tickets),
+          backgroundColor: reasonLabels.map(r => (!selReason || selReason === r) ? '#e11d48' : 'rgba(225, 29, 72, 0.20)'),
+          borderRadius: 5
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('cancelReason', reasonLabels[els[0].index]); },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                const obj = topReasons[ctx.dataIndex][1];
+                return ` ${fmtInt(obj.tickets)} tickets | ${fmtInt(obj.units)} itens | GMV Est.: ${fmtBRL(obj.gmv)}`;
+              }
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function renderCancelCategoriesAndUfs(byCat, byUf, f) {
+    const catList = Object.values(byCat);
+    const totalCatGmv = catList.reduce((acc, c) => acc + c.gmv, 0);
+    const maxCatGmv = catList.reduce((acc, c) => Math.max(acc, c.gmv), 0) || 1;
+
+    const { key, dir } = sortConfig.cancelCats;
+    catList.sort((a, b) => compareSortValues(a, b, key, dir));
+
+    const catBody = document.getElementById('cancelCategoryTableBody');
+    if (!catList.length) {
+      catBody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-slate-400">Sem reembolsos registrados para os filtros atuais.</td></tr>';
+    } else {
+      catBody.innerHTML = catList.slice(0, 10).map(c => {
+        const isSelected = f.category === c.category;
+        const isDimmed = f.category && !isSelected;
+        const share = totalCatGmv > 0 ? (c.gmv / totalCatGmv) * 100 : 0;
+        const barW = Math.max(3, (c.gmv / maxCatGmv) * 100);
+
+        return `
+          <tr onclick="toggleFilter('category', '${escJs(c.category)}')"
+              class="cursor-pointer transition ${isSelected ? 'bg-blue-50 ring-1 ring-inset ring-blue-300' : 'hover:bg-slate-50'} ${isDimmed ? 'opacity-40' : ''}">
+            <td class="py-2 pr-2 font-medium text-slate-800 max-w-[180px] truncate" title="${escHtml(c.category)}">${escHtml(c.category)}</td>
+            <td class="py-2 px-2 text-right text-slate-600">${fmtInt(c.tickets)}</td>
+            <td class="py-2 px-2 text-right text-slate-600">${fmtInt(c.units)}</td>
+            <td class="py-2 px-2 text-right font-semibold text-rose-600">${fmtBRL(c.gmv)}</td>
+            <td class="py-2 pl-2">
+              <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden" title="${fmtPct(share)}">
+                <div class="data-bar-fill bg-rose-500 h-2 rounded-full" style="width: ${barW}%"></div>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    const topCancelUfs = Object.entries(byUf)
+      .filter(([uf]) => uf && uf !== 'N/D')
+      .sort((a, b) => b[1].tickets - a[1].tickets)
+      .slice(0, 8);
+
+    document.getElementById('cancelUfPills').innerHTML = topCancelUfs.length
+      ? topCancelUfs.map(([uf, v]) => `
+          <button type="button" onclick="toggleFilter('uf', '${escJs(uf)}')"
+                  class="px-2.5 py-1 rounded-lg text-xs font-medium border transition ${f.uf === uf ? 'bg-rose-600 text-white border-rose-600' : 'bg-slate-50 hover:bg-rose-50 text-slate-700 border-slate-200'}">
+            <strong>${escHtml(uf)}</strong>: ${fmtInt(v.tickets)} tickets (${fmtBRL(v.gmv)})
+          </button>
+        `).join('')
+      : '<span class="text-xs text-slate-400">Sem UF identificada no recorte.</span>';
+  }
+
+  function renderCancelSkusTable(cSkus, f, query) {
+    const filteredSkus = cSkus.filter(s =>
+      (f.seller === 'ALL' || s.seller_id === f.seller) &&
+      (!f.cancelStage || s.cancel_stage === f.cancelStage) &&
+      (!f.cancelReason || s.reason === f.cancelReason) &&
+      (!f.category || s.category_name === f.category) &&
+      (!query ||
+        (s.sku && s.sku.toLowerCase().includes(query)) ||
+        (s.product_title && s.product_title.toLowerCase().includes(query)) ||
+        (s.reason && s.reason.toLowerCase().includes(query)) ||
+        (s.category_name && s.category_name.toLowerCase().includes(query)) ||
+        (s.seller_id && s.seller_id.toLowerCase().includes(query)))
+    );
+
+    const { key, dir } = sortConfig.cancelSkus;
+    filteredSkus.sort((a, b) => compareSortValues(a, b, key, dir));
+
+    const skuBody = document.getElementById('cancelSkuTableBody');
+    if (!filteredSkus.length) {
+      skuBody.innerHTML = '<tr><td colspan="9" class="py-6 text-center text-slate-400">Nenhum SKU ofensor encontrado para os filtros selecionados.</td></tr>';
+      return;
+    }
+
+    skuBody.innerHTML = filteredSkus.slice(0, 25).map(s => {
+      const isReasonSel = f.cancelReason === s.reason;
+      const stageBadge = s.cancel_stage.startsWith('1.')
+        ? 'bg-amber-50 text-amber-700 border-amber-200'
+        : (s.cancel_stage.startsWith('2.') ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-purple-50 text-purple-700 border-purple-200');
+      const shortStage = s.cancel_stage.replace(/^\d\.\s*/, '');
+
+      return `
+        <tr onclick="toggleFilter('cancelReason', '${escJs(s.reason)}')"
+            title="Clique na linha para filtrar o motivo ou no SKU para abrir o anúncio"
+            class="cursor-pointer transition ${isReasonSel ? 'bg-rose-50/80 ring-1 ring-inset ring-rose-300' : 'hover:bg-slate-50'}">
+          <td class="py-2 pr-2 text-xs font-medium text-slate-500">${escHtml(s.seller_id)}</td>
+          <td class="py-2 px-2">${renderSkuLink(s.sku)}</td>
+          <td class="py-2 px-2 font-medium text-slate-800 max-w-[220px] truncate" title="${escHtml(s.product_title)}">${escHtml(s.product_title)}</td>
+          <td class="py-2 px-2 text-xs text-slate-600 max-w-[140px] truncate" title="${escHtml(s.category_name)}">${escHtml(s.category_name)}</td>
+          <td class="py-2 px-2"><span class="px-2 py-0.5 rounded-md text-[11px] font-semibold border ${stageBadge}">${escHtml(shortStage)}</span></td>
+          <td class="py-2 px-2 text-xs font-medium text-slate-700 max-w-[180px] truncate" title="${escHtml(s.reason)}">${escHtml(s.reason)}</td>
+          <td class="py-2 px-2 text-right text-slate-700">${fmtInt(s.tickets)}</td>
+          <td class="py-2 px-2 text-right font-bold text-rose-600">${fmtInt(s.units)}</td>
+          <td class="py-2 pl-2 text-right font-semibold text-slate-800">${fmtBRL(s.est_gmv)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderCancelTab() {
+    const f = filterState;
+    const query = (document.getElementById('cancelSkuSearch')?.value || '').trim().toLowerCase();
+
+    const isPreActive = f.cancelStage === '1. Pré-Postagem (Expedição)';
+    const isPostActive = f.cancelStage === '2. Em Trânsito (Pós-Postagem)';
+
+    const cardPre = document.getElementById('cardCancPre');
+    if (cardPre) {
+      cardPre.classList.toggle('ring-2', isPreActive);
+      cardPre.classList.toggle('ring-amber-400', isPreActive);
+      cardPre.setAttribute('aria-pressed', String(isPreActive));
+    }
+
+    const cardPost = document.getElementById('cardCancPost');
+    if (cardPost) {
+      cardPost.classList.toggle('ring-2', isPostActive);
+      cardPost.classList.toggle('ring-purple-400', isPostActive);
+      cardPost.setAttribute('aria-pressed', String(isPostActive));
+    }
+
+    const agg = aggregateCancelSlice(
+      rawPayload.cancelCube || [],
+      rawPayload.prevCancelCube || [],
+      getActiveOrdersCube(),
+      f
+    );
+
+    updateCancelKpis(agg, f);
+    renderCancelTrendChart(agg.byDate, f);
+    renderCancelStageChart(agg.byStage, agg.kpis.stageAllTotal, f);
+    renderCancelReasonChart(agg.sortedReasonsAll, f);
+    renderCancelCategoriesAndUfs(agg.byCat, agg.byUf, f);
+    renderCancelSkusTable(rawPayload.cancelSkus || [], f, query);
+  }
+
+  // =========================================================================
+  // 4. ABA 6: PROMOÇÕES, DESCONTOS & REBATE — AGREGAÇÃO E RENDERIZAÇÃO
+  // =========================================================================
+  function normalizePromoLifecycle(rawLifecycle, isEntered) {
+    const lc = String(rawLifecycle || '');
+    if (lc.startsWith('3.')) return 'ENDED';
+    if (lc.startsWith('2.') || isEntered === false) return 'PENDING';
+    return 'ACTIVE';
+  }
+
+  function fmtShortBrDate(iso) {
+    if (!iso || iso.length < 10) return '';
+    return `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+  }
+
+  function renderPromoStatusBadge(statusKey) {
+    const meta = PROMO_LIFE_META[statusKey] || PROMO_LIFE_META.ENDED;
+    return `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold border whitespace-nowrap ${meta.badgeCls}">${meta.label}</span>`;
+  }
+
+  function buildPromoLifecycleContext(pAdh, pCube, f) {
+    const adhByCamp = {};
+
+    pAdh
+      .filter(a => f.seller === 'ALL' || a.seller_id === f.seller)
+      .forEach(a => {
+        const k = a.campaign_name || 'Campanha Sem Nome';
+        const statusKey = normalizePromoLifecycle(a.lifecycle, a.is_entered);
+        const orderRank = PROMO_LIFE_META[statusKey].order;
+
+        if (!adhByCamp[k]) {
+          adhByCamp[k] = {
+            campaign_name: k,
+            promo_type: a.promo_type || 'Campanha (% OFF)',
+            statusKey: statusKey,
+            orderRank: orderRank,
+            entry_mode: a.entry_mode || 'Manual',
+            is_entered: Boolean(a.is_entered),
+            start_date: a.start_date || '',
+            end_date: a.end_date || '',
+            skus_count: 0
+          };
+        }
+        const entry = adhByCamp[k];
+        entry.skus_count += a.skus_count || 0;
+        if (orderRank < entry.orderRank) {
+          entry.statusKey = statusKey;
+          entry.orderRank = orderRank;
+        }
+        if (a.is_entered) entry.is_entered = true;
+        if (a.start_date && (!entry.start_date || a.start_date < entry.start_date)) entry.start_date = a.start_date;
+        if (a.end_date && (!entry.end_date || a.end_date > entry.end_date)) entry.end_date = a.end_date;
+      });
+
+    const statusMap = {};
+    Object.values(adhByCamp).forEach(item => { statusMap[item.campaign_name] = item.statusKey; });
+
+    // Campanhas históricas que tiveram venda no período mas ficaram fora do top 200 de adesão
+    const lastSaleByCamp = {};
+    for (let i = 0; i < pCube.length; i++) {
+      const r = pCube[i];
+      if (f.seller !== 'ALL' && r[PROMO_IDX.SELLER] !== f.seller) continue;
+      const cName = r[PROMO_IDX.CAMPAIGN] || 'Campanha Sem Nome';
+      const bucket = r[PROMO_IDX.BUCKET] || '';
+      if (!lastSaleByCamp[cName] || bucket > lastSaleByCamp[cName]) lastSaleByCamp[cName] = bucket;
+    }
+
+    const todayIso = rawPayload.todayDate || getTodaySaoPauloIso();
+    const recentCutoffMs = new Date(todayIso + 'T12:00:00Z').getTime() - 2 * 86400000;
+    const recentCutoffIso = new Date(recentCutoffMs).toISOString().slice(0, 10);
+
+    Object.entries(lastSaleByCamp).forEach(([cName, lastDate]) => {
+      if (!statusMap[cName]) {
+        statusMap[cName] = (lastDate.length === 10 && lastDate >= recentCutoffIso) ? 'ACTIVE' : 'ENDED';
+      }
+    });
+
+    return { adhListAll: Object.values(adhByCamp), statusMap };
+  }
+
+  function matchesPromoLifecycle(campaignName, statusMap) {
+    if (promoLifecycleFilter === 'ALL') return true;
+    const statusKey = statusMap[campaignName || 'Campanha Sem Nome'] || 'ENDED';
+    return statusKey === promoLifecycleFilter;
+  }
+
+  function aggregatePromoSlice(pCube, prevPCube, oCube, statusMap, f) {
+    let totalRefOrders = 0;
+    let totalRefGmv = 0;
+
+    for (let i = 0; i < oCube.length; i++) {
+      const o = oCube[i];
+      if (
+        (promoOrderScope === 'ALL' || o[ORD_IDX.STEP] !== 'Cancelado') &&
+        (f.seller === 'ALL' || o[ORD_IDX.SELLER] === f.seller) &&
+        (!f.date || o[ORD_IDX.BUCKET] === f.date) &&
+        (!f.uf || o[ORD_IDX.UF] === f.uf) &&
+        (!f.salesChannel || o[ORD_IDX.CHANNEL] === f.salesChannel)
+      ) {
+        totalRefOrders += o[ORD_IDX.ORDERS];
+        totalRefGmv += o[ORD_IDX.GMV];
+      }
+    }
+
+    let promoOrders = 0, promoUnits = 0, promoGmv = 0;
+    let totalDiscount = 0, totalRebate = 0, totalSellerCost = 0;
+
+    const byDate = {};
+    const byType = {};
+    const byCampaign = {};
+    const byCategory = {};
+
+    for (let i = 0; i < pCube.length; i++) {
+      const r = pCube[i];
+      if (promoOrderScope !== 'ALL' && r[PROMO_IDX.ORDER_STATUS] !== 'Ativo') continue;
+
+      const campaign = r[PROMO_IDX.CAMPAIGN] || 'Campanha Sem Nome';
+      if (!matchesPromoLifecycle(campaign, statusMap)) continue;
+
+      const bucket = r[PROMO_IDX.BUCKET];
+      const seller = r[PROMO_IDX.SELLER];
+      const pType = r[PROMO_IDX.TYPE];
+      const cat = r[PROMO_IDX.CATEGORY] || 'Sem Categoria';
+      const uf = r[PROMO_IDX.UF];
+      const ch = r[PROMO_IDX.SALES_CHANNEL];
+
+      const orders = r[PROMO_IDX.ORDERS];
+      const units = r[PROMO_IDX.UNITS];
+      const gmv = r[PROMO_IDX.GMV];
+      const disc = r[PROMO_IDX.DISC];
+      const rebate = r[PROMO_IDX.REBATE];
+      const sellerCost = r[PROMO_IDX.SELLER_COST];
+
+      const matchSeller   = (f.seller === 'ALL' || seller === f.seller);
+      const matchDate     = (!f.date || bucket === f.date);
+      const matchType     = (!f.promoType || pType === f.promoType);
+      const matchCampaign = (!f.promoCampaign || campaign === f.promoCampaign);
+      const matchCat      = (!f.category || cat === f.category);
+      const matchUf       = (!f.uf || uf === f.uf);
+      const matchCh       = (!f.salesChannel || ch === f.salesChannel);
+
+      if (matchSeller && matchDate && matchType && matchCampaign && matchCat && matchUf && matchCh) {
+        promoOrders += orders;
+        promoUnits += units;
+        promoGmv += gmv;
+        totalDiscount += disc;
+        totalRebate += rebate;
+        totalSellerCost += sellerCost;
+      }
+
+      if (matchSeller && matchType && matchCampaign && matchCat && matchUf && matchCh) {
+        if (!byDate[bucket]) byDate[bucket] = { orders: 0, gmv: 0, disc: 0, rebate: 0, sellerCost: 0 };
+        byDate[bucket].orders += orders;
+        byDate[bucket].gmv += gmv;
+        byDate[bucket].disc += disc;
+        byDate[bucket].rebate += rebate;
+        byDate[bucket].sellerCost += sellerCost;
+      }
+
+      if (matchSeller && matchDate && matchCampaign && matchCat && matchUf && matchCh) {
+        if (!byType[pType]) byType[pType] = { orders: 0, disc: 0, rebate: 0, gmv: 0 };
+        byType[pType].orders += orders;
+        byType[pType].gmv += gmv;
+        byType[pType].disc += disc;
+        byType[pType].rebate += rebate;
+      }
+
+      if (matchSeller && matchDate && matchType && matchCat && matchUf && matchCh) {
+        if (!byCampaign[campaign]) {
+          byCampaign[campaign] = {
+            campaign,
+            type: pType,
+            statusKey: statusMap[campaign] || 'ENDED',
+            orders: 0, units: 0, gmv: 0, discount: 0, rebate: 0, sellerCost: 0
+          };
+        }
+        byCampaign[campaign].orders += orders;
+        byCampaign[campaign].units += units;
+        byCampaign[campaign].gmv += gmv;
+        byCampaign[campaign].discount += disc;
+        byCampaign[campaign].rebate += rebate;
+        byCampaign[campaign].sellerCost += sellerCost;
+      }
+
+      if (matchSeller && matchDate && matchType && matchCampaign && matchUf && matchCh) {
+        if (!byCategory[cat]) byCategory[cat] = { rebate: 0, discount: 0, gmv: 0 };
+        byCategory[cat].rebate += rebate;
+        byCategory[cat].discount += disc;
+        byCategory[cat].gmv += gmv;
+      }
+    }
+
+    let prevPromoOrders = 0, prevPromoGmv = 0, prevPromoDisc = 0;
+    let prevPromoRebate = 0, prevSellerCost = 0;
+
+    for (let i = 0; i < prevPCube.length; i++) {
+      const r = prevPCube[i];
+      if (promoOrderScope !== 'ALL' && r[PROMO_IDX.ORDER_STATUS] !== 'Ativo') continue;
+      const campaign = r[PROMO_IDX.CAMPAIGN] || 'Campanha Sem Nome';
+      if (!matchesPromoLifecycle(campaign, statusMap)) continue;
+
+      if (
+        (f.seller === 'ALL' || r[PROMO_IDX.SELLER] === f.seller) &&
+        (!f.promoType || r[PROMO_IDX.TYPE] === f.promoType) &&
+        (!f.promoCampaign || campaign === f.promoCampaign) &&
+        (!f.category || r[PROMO_IDX.CATEGORY] === f.category) &&
+        (!f.uf || r[PROMO_IDX.UF] === f.uf) &&
+        (!f.salesChannel || r[PROMO_IDX.SALES_CHANNEL] === f.salesChannel)
+      ) {
+        prevPromoOrders += r[PROMO_IDX.ORDERS];
+        prevPromoGmv += r[PROMO_IDX.GMV];
+        prevPromoDisc += r[PROMO_IDX.DISC];
+        prevPromoRebate += r[PROMO_IDX.REBATE];
+        prevSellerCost += r[PROMO_IDX.SELLER_COST];
+      }
+    }
+
+    return {
+      totalRefOrders, totalRefGmv,
+      kpis: { promoOrders, promoUnits, promoGmv, totalDiscount, totalRebate, totalSellerCost },
+      prevKpis: { prevPromoOrders, prevPromoGmv, prevPromoDisc, prevPromoRebate, prevSellerCost },
+      byDate, byType, byCampaign, byCategory
+    };
+  }
+
+  function updatePromoKpis(agg) {
+    const { totalRefOrders, totalRefGmv, kpis, prevKpis } = agg;
+    const { promoOrders, promoUnits, promoGmv, totalDiscount, totalRebate, totalSellerCost } = kpis;
+
+    const gmvPromoShare = totalRefGmv > 0 ? Math.min(100, (promoGmv / totalRefGmv) * 100) : 0;
+    const grossMdPct = promoGmv > 0 ? (totalDiscount / promoGmv) * 100 : 0;
+    const magaluSharePct = totalDiscount > 0 ? (totalRebate / totalDiscount) * 100 : 0;
+    const netMdPct = promoGmv > 0 ? (totalSellerCost / promoGmv) * 100 : 0;
+    const sellerRoi = totalSellerCost > 0 ? (promoGmv / totalSellerCost) : 0;
+    const promoTicket = promoOrders > 0 ? (promoGmv / promoOrders) : 0;
+    const prevPromoTicket = prevKpis.prevPromoOrders > 0 ? (prevKpis.prevPromoGmv / prevKpis.prevPromoOrders) : null;
+    const generalTicket = totalRefOrders > 0 ? (totalRefGmv / totalRefOrders) : 0;
+
+    animateMetric('promoKpiGmv', promoGmv, fmtBRL);
+    renderDeltaBadge('promoKpiGmv', promoGmv, prevKpis.prevPromoGmv);
+    document.getElementById('promoKpiGmvShare').textContent = `${fmtPct(gmvPromoShare, 1)} do GMV • ${fmtInt(promoOrders)} ped.`;
+
+    animateMetric('promoKpiDiscount', totalDiscount, fmtBRL);
+    renderDeltaBadge('promoKpiDiscount', totalDiscount, prevKpis.prevPromoDisc);
+    document.getElementById('promoKpiMarkdownGross').textContent = `${fmtPct(grossMdPct, 1)} markdown bruto (${fmtInt(promoUnits)} itens)`;
+
+    animateMetric('promoKpiRebate', totalRebate, fmtBRL);
+    renderDeltaBadge('promoKpiRebate', totalRebate, prevKpis.prevPromoRebate);
+    document.getElementById('promoKpiMagaluShare').textContent = `${fmtPct(magaluSharePct, 1)} coberto pelo Magalu`;
+
+    animateMetric('promoKpiSellerCost', totalSellerCost, fmtBRL);
+    renderDeltaBadge('promoKpiSellerCost', totalSellerCost, prevKpis.prevSellerCost, { invert: true });
+    document.getElementById('promoKpiMarkdownNet').textContent = `${fmtPct(netMdPct, 1)} markdown líquido NocNoc`;
+
+    document.getElementById('promoKpiRoi').textContent =
+      totalSellerCost > 0 ? `${fmtDec(sellerRoi, 1)}x` : (promoGmv > 0 ? '100% Rebate' : '0,0x');
+    document.getElementById('promoKpiRoiSub').textContent =
+      totalSellerCost > 0 ? `${fmtBRL(sellerRoi)} GMV / R$ 1 seller` : 'Subsídio integral Magalu';
+
+    animateMetric('promoKpiTicket', promoTicket, fmtBRL);
+    renderDeltaBadge('promoKpiTicket', promoTicket, prevPromoTicket);
+    if (generalTicket > 0 && promoTicket > 0) {
+      const diffPct = ((promoTicket - generalTicket) / generalTicket) * 100;
+      const sign = diffPct >= 0 ? '+' : '';
+      document.getElementById('promoKpiTicketDiff').textContent = `${sign}${fmtPct(diffPct, 1)} vs. ${fmtBRL(generalTicket)} geral`;
+    } else {
+      document.getElementById('promoKpiTicketDiff').textContent = `Geral: ${fmtBRL(generalTicket)}`;
+    }
+  }
+
+  function renderPromoAdhesionSection(adhListAll, f) {
+    const activeCnt = adhListAll.filter(a => a.statusKey === 'ACTIVE').length;
+    const pendingCnt = adhListAll.filter(a => a.statusKey === 'PENDING').length;
+    const endedCnt = adhListAll.filter(a => a.statusKey === 'ENDED').length;
+
+    const portBadge = document.getElementById('promoPortfolioBadge');
+    if (portBadge) {
+      portBadge.textContent = `Ativas: ${fmtInt(activeCnt)} • Em Aprovação: ${fmtInt(pendingCnt)} • Encerradas: ${fmtInt(endedCnt)}`;
+    }
+
+    const filteredList = adhListAll
+      .filter(a =>
+        (promoLifecycleFilter === 'ALL' || a.statusKey === promoLifecycleFilter) &&
+        (!f.promoType || a.promo_type === f.promoType)
+      )
+      .sort((a, b) =>
+        (a.orderRank - b.orderRank) ||
+        String(b.end_date || '').localeCompare(String(a.end_date || '')) ||
+        (b.skus_count - a.skus_count)
+      );
+
+    const countEl = document.getElementById('promoPortfolioCount');
+    if (countEl) {
+      countEl.textContent = `${fmtInt(filteredList.length)} ${filteredList.length === 1 ? 'campanha' : 'campanhas'}`;
+    }
+
+    const adhBody = document.getElementById('promoAdhesionTableBody');
+    if (!filteredList.length) {
+      adhBody.innerHTML = '<tr><td colspan="4" class="py-4 text-center text-slate-400">Nenhuma campanha encontrada para este status.</td></tr>';
+      return;
+    }
+
+    adhBody.innerHTML = filteredList.slice(0, 150).map(a => {
+      const isSel = f.promoCampaign === a.campaign_name;
+      const sBr = fmtShortBrDate(a.start_date);
+      const eBr = fmtShortBrDate(a.end_date);
+      const periodText = (sBr || eBr) ? `${sBr || '?'} – ${eBr || '?'}` : '';
+      const subParts = [a.promo_type, periodText].filter(Boolean).join(' • ');
+
+      return `
+        <tr onclick="toggleFilter('promoCampaign', '${escJs(a.campaign_name)}')"
+            class="cursor-pointer transition ${isSel ? 'bg-blue-50 font-semibold' : 'hover:bg-slate-50'}">
+          <td class="py-1.5 pr-2">
+            <div class="text-slate-800 max-w-[175px] truncate" title="${escHtml(a.campaign_name)}">${escHtml(a.campaign_name)}</div>
+            ${subParts ? `<div class="text-[10px] text-slate-400 truncate max-w-[175px]">${escHtml(subParts)}</div>` : ''}
+          </td>
+          <td class="py-1.5 px-2">${renderPromoStatusBadge(a.statusKey)}</td>
+          <td class="py-1.5 px-2 text-slate-600">${escHtml(a.entry_mode)}</td>
+          <td class="py-1.5 pl-2 text-right font-mono text-slate-700">${fmtInt(a.skus_count)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderPromoTrendChart(byDate, f) {
+    const dates = Object.keys(byDate).sort();
+    const displayLabels = formatSeriesLabels(dates);
+    const selDate = f.date;
+    let trendDatasets = [];
+    let trendScales = {};
+
+    if (promoChartMode === 'funding') {
+      trendDatasets = [
+        {
+          type: 'bar',
+          label: 'Rebate Magalu (R$)',
+          data: dates.map(d => Number(byDate[d].rebate.toFixed(2))),
+          backgroundColor: dates.map(d => {
+            if (selDate && selDate !== d) return 'rgba(16, 185, 129, 0.20)';
+            return isPartialBucket(d) ? 'rgba(16, 185, 129, 0.48)' : 'rgba(16, 185, 129, 0.85)';
+          }),
+          stack: 'fund',
+          yAxisID: 'yVal'
+        },
+        {
+          type: 'bar',
+          label: 'Investimento Seller (R$)',
+          data: dates.map(d => Number(byDate[d].sellerCost.toFixed(2))),
+          backgroundColor: dates.map(d => {
+            if (selDate && selDate !== d) return 'rgba(244, 63, 94, 0.18)';
+            return isPartialBucket(d) ? 'rgba(244, 63, 94, 0.42)' : 'rgba(244, 63, 94, 0.78)';
+          }),
+          borderRadius: 4,
+          stack: 'fund',
+          yAxisID: 'yVal'
+        },
+        {
+          type: 'line',
+          label: '% Cobertura Magalu',
+          data: dates.map(d => byDate[d].disc > 0 ? Number(((byDate[d].rebate / byDate[d].disc) * 100).toFixed(1)) : 0),
+          borderColor: '#1e293b',
+          backgroundColor: '#1e293b',
+          segment: buildPartialLineSegment(dates),
+          pointRadius: dates.map(d => (selDate && selDate === d) ? 7 : 3),
+          tension: 0.3,
+          yAxisID: 'yPct'
+        }
+      ];
+      trendScales = {
+        x: { stacked: true },
+        yVal: { type: 'linear', position: 'left', stacked: true, title: { display: true, text: 'Desconto & Rebate (R$)' } },
+        yPct: { type: 'linear', position: 'right', min: 0, max: 100, grid: { drawOnChartArea: false }, title: { display: true, text: '% Cobertura Magalu' } }
+      };
+    } else {
+      trendDatasets = [
+        {
+          type: 'bar',
+          label: 'GMV Promocionado (R$)',
+          data: dates.map(d => Number(byDate[d].gmv.toFixed(2))),
+          backgroundColor: dates.map(d => {
+            if (selDate && selDate !== d) return 'rgba(37, 99, 235, 0.18)';
+            return isPartialBucket(d) ? 'rgba(37, 99, 235, 0.42)' : 'rgba(37, 99, 235, 0.78)';
+          }),
+          borderRadius: 4,
+          yAxisID: 'yVal'
+        },
+        {
+          type: 'line',
+          label: '% Markdown Bruto',
+          data: dates.map(d => byDate[d].gmv > 0 ? Number(((byDate[d].disc / byDate[d].gmv) * 100).toFixed(1)) : 0),
+          borderColor: '#d97706',
+          backgroundColor: '#d97706',
+          segment: buildPartialLineSegment(dates),
+          pointRadius: 3,
+          tension: 0.3,
+          yAxisID: 'yPct'
+        },
+        {
+          type: 'line',
+          label: '% Markdown Líquido Seller',
+          data: dates.map(d => byDate[d].gmv > 0 ? Number(((byDate[d].sellerCost / byDate[d].gmv) * 100).toFixed(1)) : 0),
+          borderColor: '#e11d48',
+          borderDash: [4, 4],
+          pointRadius: 3,
+          tension: 0.3,
+          yAxisID: 'yPct'
+        }
+      ];
+      trendScales = {
+        yVal: { type: 'linear', position: 'left', title: { display: true, text: 'GMV Promocionado (R$)' } },
+        yPct: { type: 'linear', position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Markdown (%)' } }
+      };
+    }
+
+    syncChart('promoTrend', 'promoTrendChart', {
+      type: 'bar',
+      data: { labels: displayLabels, datasets: trendDatasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('date', dates[els[0].index]); },
+        plugins: { tooltip: { callbacks: { footer: (items) => partialTooltipFooter(items, dates) } } },
+        scales: trendScales
+      }
+    });
+  }
+
+  function renderPromoTypeChart(byType, f) {
+    const typeLabels = Object.keys(byType).sort((a, b) => byType[b].disc - byType[a].disc);
+    const typeValues = typeLabels.map(l => Number(byType[l].disc.toFixed(2)));
+    const sumTypeDisc = typeValues.reduce((acc, v) => acc + v, 0);
+    const selType = f.promoType;
+
+    syncChart('promoType', 'promoTypeChart', {
+      type: 'doughnut',
+      data: {
+        labels: typeLabels,
+        datasets: [{
+          data: typeValues,
+          backgroundColor: typeLabels.map((l, idx) => {
+            const base = PROMO_TYPE_COLORS[l] || PALETTE[idx % PALETTE.length];
+            return (!selType || selType === l) ? base : hexToRgba(base, 0.22);
+          }),
+          offset: typeLabels.map(l => (selType && selType === l) ? 14 : 0),
+          borderWidth: 2,
+          borderColor: '#ffffff'
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: '60%',
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('promoType', typeLabels[els[0].index]); },
+        plugins: {
+          legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                const tObj = byType[ctx.label];
+                const cov = tObj.disc > 0 ? ((tObj.rebate / tObj.disc) * 100).toFixed(1) : 0;
+                return ` Desc.: ${fmtBRL(tObj.disc)} (${sumTypeDisc > 0 ? ((ctx.raw / sumTypeDisc) * 100).toFixed(1) : 0}%) | Rebate: ${cov}%`;
+              }
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function renderPromoCampaignsTable(byCampaign, f) {
+    const campList = Object.values(byCampaign).map(c => {
+      c.shareMagalu = c.discount > 0 ? (c.rebate / c.discount) * 100 : 0;
+      return c;
+    });
+
+    const { key, dir } = sortConfig.promoCampaigns;
+    campList.sort((a, b) => compareSortValues(a, b, key, dir));
+
+    const campBody = document.getElementById('promoCampaignTableBody');
+    if (!campList.length) {
+      const emptyMsg = promoLifecycleFilter === 'PENDING'
+        ? 'Campanhas em aprovação ainda não possuem vendas registradas (veja a lista no Portfólio ao lado).'
+        : 'Nenhuma campanha com venda no recorte atual.';
+      campBody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-400">${emptyMsg}</td></tr>`;
+      return;
+    }
+
+    campBody.innerHTML = campList.slice(0, 20).map(c => {
+      const isSel = f.promoCampaign === c.campaign;
+      const isDim = f.promoCampaign && !isSel;
+      const barCol = c.shareMagalu >= 70 ? 'bg-emerald-500' : (c.shareMagalu >= 40 ? 'bg-amber-500' : 'bg-rose-500');
+
+      return `
+        <tr onclick="toggleFilter('promoCampaign', '${escJs(c.campaign)}')"
+            class="cursor-pointer transition ${isSel ? 'bg-emerald-50/80 ring-1 ring-inset ring-emerald-300' : 'hover:bg-slate-50'} ${isDim ? 'opacity-40' : ''}">
+          <td class="py-2 pr-2">
+            <div class="font-semibold text-slate-800 max-w-[210px] truncate" title="${escHtml(c.campaign)}">${escHtml(c.campaign)}</div>
+            <div class="flex items-center gap-1.5 mt-0.5">
+              ${renderPromoStatusBadge(c.statusKey)}
+              <span class="text-[11px] text-slate-400 truncate">${escHtml(c.type)}</span>
+            </div>
+          </td>
+          <td class="py-2 px-2 text-right text-slate-600">${fmtInt(c.orders)}</td>
+          <td class="py-2 px-2 text-right font-medium text-slate-800">${fmtBRL(c.gmv)}</td>
+          <td class="py-2 px-2 text-right text-amber-700 font-medium">${fmtBRL(c.discount)}</td>
+          <td class="py-2 px-2 text-right font-bold text-emerald-600">${fmtBRL(c.rebate)}</td>
+          <td class="py-2 px-2">
+            <div class="flex items-center gap-1.5">
+              <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                <div class="data-bar-fill ${barCol} h-2 rounded-full" style="width: ${Math.min(100, c.shareMagalu)}%"></div>
+              </div>
+              <span class="text-xs font-semibold text-slate-700 w-10 text-right">${fmtPct(c.shareMagalu, 0)}</span>
+            </div>
+          </td>
+          <td class="py-2 pl-2 text-right font-semibold text-rose-600">${fmtBRL(c.sellerCost)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderPromoCatChart(byCategory, f) {
+    const topPromoCats = Object.entries(byCategory).sort((a, b) => b[1].rebate - a[1].rebate).slice(0, 7);
+    const pCatLabels = topPromoCats.map(e => e[0]);
+
+    syncChart('promoCat', 'promoCatChart', {
+      type: 'bar',
+      data: {
+        labels: pCatLabels,
+        datasets: [
+          {
+            label: 'Rebate Magalu (R$)',
+            data: topPromoCats.map(e => Number(e[1].rebate.toFixed(2))),
+            backgroundColor: pCatLabels.map(c => (!f.category || f.category === c) ? '#10b981' : 'rgba(16, 185, 129, 0.22)'),
+            stack: 'cat'
+          },
+          {
+            label: 'Custo Seller (R$)',
+            data: topPromoCats.map(e => Number(Math.max(0, e[1].discount - e[1].rebate).toFixed(2))),
+            backgroundColor: pCatLabels.map(c => (!f.category || f.category === c) ? '#f43f5e' : 'rgba(244, 63, 94, 0.22)'),
+            borderRadius: 4,
+            stack: 'cat'
+          }
+        ]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('category', pCatLabels[els[0].index]); },
+        scales: { x: { stacked: true }, y: { stacked: true } },
+        plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } } }
+      }
+    });
+  }
+
+  function renderPromoSkusTable(pSkus, statusMap, f, query) {
+    const skuMap = {};
+
+    for (let i = 0; i < pSkus.length; i++) {
+      const s = pSkus[i];
+      if (promoOrderScope === 'ACTIVE' && s.order_status !== 'Ativo') continue;
+      if (!matchesPromoLifecycle(s.campaign_name, statusMap)) continue;
+
+      const matchesSearch = !query ||
+        (s.sku && s.sku.toLowerCase().includes(query)) ||
+        (s.product_title && s.product_title.toLowerCase().includes(query)) ||
+        (s.campaign_name && s.campaign_name.toLowerCase().includes(query)) ||
+        (s.category_name && s.category_name.toLowerCase().includes(query)) ||
+        (s.seller_id && s.seller_id.toLowerCase().includes(query));
+
+      if (
+        (f.seller === 'ALL' || s.seller_id === f.seller) &&
+        (!f.promoType || s.promo_type === f.promoType) &&
+        (!f.promoCampaign || s.campaign_name === f.promoCampaign) &&
+        (!f.category || s.category_name === f.category) &&
+        (!f.salesChannel || s.sales_channel === f.salesChannel) &&
+        matchesSearch
+      ) {
+        const k = `${s.seller_id}|${s.sku}`;
+        if (!skuMap[k]) {
+          skuMap[k] = {
+            seller_id: s.seller_id, sku: s.sku, product_title: s.product_title,
+            category_name: s.category_name, orders: 0, units: 0,
+            promo_gmv: 0, discount: 0, rebate: 0, seller_cost: 0, campWeights: {}
+          };
+        }
+        const t = skuMap[k];
+        t.orders += s.orders || 0;
+        t.units += s.units || 0;
+        t.promo_gmv += s.promo_gmv || 0;
+        t.discount += s.discount || 0;
+        t.rebate += s.rebate || 0;
+        t.seller_cost += s.seller_cost || 0;
+        t.campWeights[s.campaign_name] = (t.campWeights[s.campaign_name] || 0) + (s.discount || 0);
+      }
+    }
+
+    const promoSkuList = Object.values(skuMap).map(item => {
+      const bestCamp = Object.entries(item.campWeights).sort((a, b) => b[1] - a[1])[0];
+      item.top_campaign = bestCamp ? bestCamp[0] : '-';
+      item.net_md_pct = item.promo_gmv > 0 ? (item.seller_cost / item.promo_gmv) * 100 : 0;
+      return item;
+    });
+
+    const { key, dir } = sortConfig.promoSkus;
+    promoSkuList.sort((a, b) => compareSortValues(a, b, key, dir));
+
+    const pSkuBody = document.getElementById('promoSkuTableBody');
+    if (!promoSkuList.length) {
+      pSkuBody.innerHTML = '<tr><td colspan="10" class="py-6 text-center text-slate-400">Nenhum SKU promocionado encontrado para os filtros selecionados.</td></tr>';
+      return;
+    }
+
+    pSkuBody.innerHTML = promoSkuList.slice(0, 25).map(s => {
+      const isCampSel = f.promoCampaign === s.top_campaign;
+      const mdClass = s.net_md_pct <= 5
+        ? 'text-emerald-700 bg-emerald-50'
+        : (s.net_md_pct <= 12 ? 'text-amber-700 bg-amber-50' : 'text-rose-700 bg-rose-50');
+
+      return `
+        <tr onclick="toggleFilter('promoCampaign', '${escJs(s.top_campaign)}')"
+            title="Clique na linha para filtrar a campanha ou no SKU para abrir o anúncio"
+            class="cursor-pointer transition ${isCampSel ? 'bg-emerald-50/80 ring-1 ring-inset ring-emerald-300' : 'hover:bg-slate-50'}">
+          <td class="py-2 pr-2 text-xs font-medium text-slate-500">${escHtml(s.seller_id)}</td>
+          <td class="py-2 px-2">${renderSkuLink(s.sku)}</td>
+          <td class="py-2 px-2 font-medium text-slate-800 max-w-[200px] truncate" title="${escHtml(s.product_title)}">${escHtml(s.product_title)}</td>
+          <td class="py-2 px-2 text-xs text-indigo-700 font-medium max-w-[190px] truncate" title="${escHtml(s.top_campaign)}">${escHtml(s.top_campaign)}</td>
+          <td class="py-2 px-2 text-right text-slate-700">${fmtInt(s.units)}</td>
+          <td class="py-2 px-2 text-right font-medium text-slate-800">${fmtBRL(s.promo_gmv)}</td>
+          <td class="py-2 px-2 text-right text-amber-700">${fmtBRL(s.discount)}</td>
+          <td class="py-2 px-2 text-right font-bold text-emerald-600">${fmtBRL(s.rebate)}</td>
+          <td class="py-2 px-2 text-right font-semibold text-rose-600">${fmtBRL(s.seller_cost)}</td>
+          <td class="py-2 pl-2 text-right">
+            <span class="px-2 py-0.5 rounded-md text-xs font-bold ${mdClass}">${fmtPct(s.net_md_pct, 1)}</span>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderPromoTab() {
+    const f = filterState;
+    const pCube = rawPayload.promoCube || [];
+    const oCube = (rawPayload.ordersProcCube && rawPayload.ordersProcCube.length > 0)
+      ? rawPayload.ordersProcCube
+      : (rawPayload.ordersCube || []);
+    const query = (document.getElementById('promoSkuSearch')?.value || '').trim().toLowerCase();
+
+    const emptyAlert = document.getElementById('promoEmptyAlert');
+    if (emptyAlert) emptyAlert.classList.toggle('hidden', pCube.length > 0 || oCube.length === 0);
+
+    const { adhListAll, statusMap } = buildPromoLifecycleContext(rawPayload.promoAdhesion || [], pCube, f);
+    const agg = aggregatePromoSlice(pCube, rawPayload.prevPromoCube || [], oCube, statusMap, f);
+
+    updatePromoKpis(agg);
+    renderPromoAdhesionSection(adhListAll, f);
+    renderPromoTrendChart(agg.byDate, f);
+    renderPromoTypeChart(agg.byType, f);
+    renderPromoCampaignsTable(agg.byCampaign, f);
+    renderPromoCatChart(agg.byCategory, f);
+    renderPromoSkusTable(rawPayload.promoSkus || [], statusMap, f, query);
+  }
+</script>

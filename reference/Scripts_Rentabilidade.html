@@ -1,0 +1,752 @@
+<script>
+  const PROF_IDX = Object.freeze({
+    BUCKET: 0, SELLER: 1, STATUS: 2, UF: 3, CHANNEL: 4, CURRENCY: 5,
+    ORDERS: 6, UNITS: 7, GMV_BRL: 8, COMM_BRL: 9,
+    FX_TOTAL: 10, FX_COMM: 11, FX_BRL_EQUIV: 12, DISC_BRL: 13, FX_DISC: 14
+  });
+
+  let profitOrderScope = 'ACTIVE'; // 'ACTIVE' | 'ALL'
+  let profitChartMode = 'margin';  // 'margin' | 'fx'
+  let profitMatrixSort = { key: 'contribBrl', dir: 'desc' };
+  let lastProfitSellerRows = [];
+
+  const NF_USD = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'USD' });
+  const fmtUSD = (v) => NF_USD.format(v || 0);
+
+  function setProfitOrderScope(scope) {
+    profitOrderScope = scope;
+    const isAct = scope === 'ACTIVE';
+    setSegmentButtonState('profitScopeBtn_ACTIVE', isAct, CLS_PROMO_SCOPE_ACT_ON, CLS_PROMO_SCOPE_OFF);
+    setSegmentButtonState('profitScopeBtn_ALL', !isAct, CLS_PROMO_SCOPE_ALL_ON, CLS_PROMO_SCOPE_OFF);
+
+    const hintEl = document.getElementById('profitScopeHint');
+    if (hintEl) {
+      hintEl.textContent = isAct
+        ? 'Comissão Maestro cruzada com Rebate Magalu em pedidos ativos aprovados'
+        : 'Considerando todos os pedidos aprovados (inclui comissão posteriormente estornada)';
+    }
+    renderProfitTab();
+  }
+
+  function setProfitChartMode(mode) {
+    profitChartMode = mode;
+    ['margin', 'fx'].forEach(m => {
+      setSegmentButtonState('profitChartBtn_' + m, m === mode, CLS_METRIC_BTN_ON, CLS_METRIC_BTN_OFF);
+    });
+    renderProfitTab();
+  }
+
+  function sortProfitTable(key) {
+    if (profitMatrixSort.key === key) {
+      profitMatrixSort.dir = profitMatrixSort.dir === 'desc' ? 'asc' : 'desc';
+    } else {
+      profitMatrixSort.key = key;
+      profitMatrixSort.dir = 'desc';
+    }
+    renderProfitTab();
+  }
+
+  /**
+   * Agregador unificado de Rentabilidade Magalu (PROFIT_FX + PROMO_CUBE).
+   * Reutilizado pela Aba 8 e pela Aba 1 (Take Rate e Briefing).
+   */
+  function aggregateProfitSlice(f, scopeOverride) {
+    const scope = scopeOverride || profitOrderScope;
+    const cube = rawPayload?.profitFxCube || [];
+    const prevCube = rawPayload?.prevProfitFxCube || [];
+    const promoCube = rawPayload?.promoCube || [];
+    const prevPromoCube = rawPayload?.prevPromoCube || [];
+
+    let gmvBrl = 0, commBrl = 0, discBrl = 0, orders = 0, units = 0;
+    let fxTotal = 0, fxComm = 0, fxBrlEquiv = 0;
+    let lostOrders = 0, lostGmvBrl = 0, lostCommBrl = 0;
+    let totalAllCommBrl = 0;
+    let rebateBrl = 0;
+
+    const byDate = {};
+    const byChannel = {};
+    const bySeller = {};
+    const ensureDate = (d) => {
+      if (!byDate[d]) byDate[d] = { gmvBrl: 0, commBrl: 0, rebateBrl: 0, fxTotal: 0, fxBrlEquiv: 0, orders: 0 };
+      return byDate[d];
+    };
+    const ensureCh = (ch) => {
+      if (!byChannel[ch]) byChannel[ch] = { gmvBrl: 0, commBrl: 0, rebateBrl: 0, orders: 0 };
+      return byChannel[ch];
+    };
+    const ensureSeller = (id) => {
+      if (!bySeller[id]) {
+        bySeller[id] = {
+          id, currency: 'USD', orders: 0, units: 0, gmvBrl: 0, commBrl: 0, discBrl: 0,
+          fxTotal: 0, fxComm: 0, fxBrlEquiv: 0, rebateBrl: 0,
+          lostOrders: 0, lostGmvBrl: 0, lostCommBrl: 0, totalAllCommBrl: 0
+        };
+      }
+      return bySeller[id];
+    };
+
+    (rawPayload?.availableSellers || []).forEach(s => ensureSeller(s.id));
+
+    for (let i = 0; i < cube.length; i++) {
+      const r = cube[i];
+      const bucket = r[PROF_IDX.BUCKET];
+      const seller = r[PROF_IDX.SELLER];
+      const status = r[PROF_IDX.STATUS];
+      const uf = r[PROF_IDX.UF];
+      const ch = r[PROF_IDX.CHANNEL] || 'Outros';
+      const cur = r[PROF_IDX.CURRENCY] || 'BRL';
+
+      const matchSeller = (f.seller === 'ALL' || seller === f.seller);
+      const matchDate = (!f.date || bucket === f.date);
+      const matchUf = (!f.uf || uf === f.uf);
+      const matchCh = (!f.salesChannel || ch === f.salesChannel);
+
+      // Rastreia comissão perdida em cancelados no mesmo recorte (para waterfall e KPI de erosão)
+      if (matchDate && matchUf && matchCh) {
+        const stAll = ensureSeller(seller);
+        stAll.totalAllCommBrl += r[PROF_IDX.COMM_BRL];
+        if (status === 'Cancelado') {
+          stAll.lostOrders += r[PROF_IDX.ORDERS];
+          stAll.lostGmvBrl += r[PROF_IDX.GMV_BRL];
+          stAll.lostCommBrl += r[PROF_IDX.COMM_BRL];
+        }
+        if (matchSeller) {
+          totalAllCommBrl += r[PROF_IDX.COMM_BRL];
+          if (status === 'Cancelado') {
+            lostOrders += r[PROF_IDX.ORDERS];
+            lostGmvBrl += r[PROF_IDX.GMV_BRL];
+            lostCommBrl += r[PROF_IDX.COMM_BRL];
+          }
+        }
+      }
+
+      if (scope === 'ACTIVE' && status !== 'Ativo') continue;
+
+      if (matchSeller && matchDate && matchUf && matchCh) {
+        orders += r[PROF_IDX.ORDERS];
+        units += r[PROF_IDX.UNITS];
+        gmvBrl += r[PROF_IDX.GMV_BRL];
+        commBrl += r[PROF_IDX.COMM_BRL];
+        discBrl += r[PROF_IDX.DISC_BRL];
+        if (cur !== 'BRL' && r[PROF_IDX.FX_TOTAL] > 0) {
+          fxTotal += r[PROF_IDX.FX_TOTAL];
+          fxComm += r[PROF_IDX.FX_COMM];
+          fxBrlEquiv += r[PROF_IDX.FX_BRL_EQUIV];
+        }
+      }
+
+      if (matchSeller && matchUf && matchCh) {
+        const dt = ensureDate(bucket);
+        dt.orders += r[PROF_IDX.ORDERS];
+        dt.gmvBrl += r[PROF_IDX.GMV_BRL];
+        dt.commBrl += r[PROF_IDX.COMM_BRL];
+        if (cur !== 'BRL' && r[PROF_IDX.FX_TOTAL] > 0) {
+          dt.fxTotal += r[PROF_IDX.FX_TOTAL];
+          dt.fxBrlEquiv += r[PROF_IDX.FX_BRL_EQUIV];
+        }
+      }
+
+      if (matchSeller && matchDate && matchUf) {
+        const cObj = ensureCh(ch);
+        cObj.orders += r[PROF_IDX.ORDERS];
+        cObj.gmvBrl += r[PROF_IDX.GMV_BRL];
+        cObj.commBrl += r[PROF_IDX.COMM_BRL];
+      }
+
+      if (matchDate && matchUf && matchCh) {
+        const st = ensureSeller(seller);
+        st.orders += r[PROF_IDX.ORDERS];
+        st.units += r[PROF_IDX.UNITS];
+        st.gmvBrl += r[PROF_IDX.GMV_BRL];
+        st.commBrl += r[PROF_IDX.COMM_BRL];
+        st.discBrl += r[PROF_IDX.DISC_BRL];
+        if (cur !== 'BRL' && r[PROF_IDX.FX_TOTAL] > 0) {
+          st.currency = cur;
+          st.fxTotal += r[PROF_IDX.FX_TOTAL];
+          st.fxComm += r[PROF_IDX.FX_COMM];
+          st.fxBrlEquiv += r[PROF_IDX.FX_BRL_EQUIV];
+        }
+      }
+    }
+
+    // Cruza Rebate Magalu do PROMO_CUBE respeitando exatamente os mesmos filtros e escopo
+    for (let i = 0; i < promoCube.length; i++) {
+      const p = promoCube[i];
+      if (scope === 'ACTIVE' && p[PROMO_IDX.ORDER_STATUS] !== 'Ativo') continue;
+
+      const bucket = p[PROMO_IDX.BUCKET];
+      const seller = p[PROMO_IDX.SELLER];
+      const uf = p[PROMO_IDX.UF];
+      const ch = p[PROMO_IDX.SALES_CHANNEL] || 'Outros';
+      const reb = p[PROMO_IDX.REBATE] || 0;
+
+      const matchSeller = (f.seller === 'ALL' || seller === f.seller);
+      const matchDate = (!f.date || bucket === f.date);
+      const matchUf = (!f.uf || uf === f.uf);
+      const matchCh = (!f.salesChannel || ch === f.salesChannel);
+      const matchCat = (!f.category || p[PROMO_IDX.CATEGORY] === f.category);
+
+      if (!matchCat) continue;
+
+      if (matchSeller && matchDate && matchUf && matchCh) {
+        rebateBrl += reb;
+      }
+      if (matchSeller && matchUf && matchCh) {
+        ensureDate(bucket).rebateBrl += reb;
+      }
+      if (matchSeller && matchDate && matchUf) {
+        ensureCh(ch).rebateBrl += reb;
+      }
+      if (matchDate && matchUf && matchCh) {
+        ensureSeller(seller).rebateBrl += reb;
+      }
+    }
+
+    // Período anterior para deltas (Δ vs período anterior)
+    let prevGmvBrl = 0, prevCommBrl = 0, prevRebateBrl = 0, prevFxTotal = 0, prevLostCommBrl = 0;
+    for (let i = 0; i < prevCube.length; i++) {
+      const r = prevCube[i];
+      const status = r[PROF_IDX.STATUS];
+      if (
+        (f.seller === 'ALL' || r[PROF_IDX.SELLER] === f.seller) &&
+        (!f.uf || r[PROF_IDX.UF] === f.uf) &&
+        (!f.salesChannel || (r[PROF_IDX.CHANNEL] || 'Outros') === f.salesChannel)
+      ) {
+        if (status === 'Cancelado') prevLostCommBrl += r[PROF_IDX.COMM_BRL];
+        if (scope === 'ACTIVE' && status !== 'Ativo') continue;
+        prevGmvBrl += r[PROF_IDX.GMV_BRL];
+        prevCommBrl += r[PROF_IDX.COMM_BRL];
+        if ((r[PROF_IDX.CURRENCY] || 'BRL') !== 'BRL') prevFxTotal += r[PROF_IDX.FX_TOTAL];
+      }
+    }
+    for (let i = 0; i < prevPromoCube.length; i++) {
+      const p = prevPromoCube[i];
+      if (scope === 'ACTIVE' && p[PROMO_IDX.ORDER_STATUS] !== 'Ativo') continue;
+      if (
+        (f.seller === 'ALL' || p[PROMO_IDX.SELLER] === f.seller) &&
+        (!f.uf || p[PROMO_IDX.UF] === f.uf) &&
+        (!f.salesChannel || (p[PROMO_IDX.SALES_CHANNEL] || 'Outros') === f.salesChannel) &&
+        (!f.category || p[PROMO_IDX.CATEGORY] === f.category)
+      ) {
+        prevRebateBrl += p[PROMO_IDX.REBATE] || 0;
+      }
+    }
+
+    const contribBrl = commBrl - rebateBrl;
+    const prevContribBrl = prevCommBrl - prevRebateBrl;
+    const trGross = gmvBrl > 0 ? (commBrl / gmvBrl) * 100 : 0;
+    const trNet = gmvBrl > 0 ? (contribBrl / gmvBrl) * 100 : 0;
+    const fxRateWeighted = fxTotal > 0 ? (fxBrlEquiv / fxTotal) : 0;
+    const roiRebate = rebateBrl > 0 ? (commBrl / rebateBrl) : 0;
+
+    const sellerRows = Object.values(bySeller).map(s => {
+      const sContrib = s.commBrl - s.rebateBrl;
+      return {
+        ...s,
+        contribBrl: sContrib,
+        trGross: s.gmvBrl > 0 ? (s.commBrl / s.gmvBrl) * 100 : 0,
+        trNet: s.gmvBrl > 0 ? (sContrib / s.gmvBrl) * 100 : 0,
+        fxRate: s.fxTotal > 0 ? (s.fxBrlEquiv / s.fxTotal) : 0,
+        roiRebate: s.rebateBrl > 0 ? (s.commBrl / s.rebateBrl) : (s.commBrl > 0 ? 999 : 0),
+        lostCommPct: s.totalAllCommBrl > 0 ? (s.lostCommBrl / s.totalAllCommBrl) * 100 : 0
+      };
+    });
+
+    return {
+      hasData: cube.length > 0,
+      kpis: {
+        orders, units, gmvBrl, commBrl, discBrl, rebateBrl, contribBrl,
+        trGross, trNet, fxTotal, fxComm, fxBrlEquiv, fxRateWeighted, roiRebate,
+        lostOrders, lostGmvBrl, lostCommBrl, totalAllCommBrl
+      },
+      prevKpis: { prevGmvBrl, prevCommBrl, prevRebateBrl, prevContribBrl, prevFxTotal, prevLostCommBrl },
+      byDate, byChannel, sellerRows
+    };
+  }
+
+  function renderProfitTab() {
+    if (!rawPayload) return;
+    const f = filterState;
+    const agg = aggregateProfitSlice(f, profitOrderScope);
+
+    const emptyAlert = document.getElementById('profitEmptyAlert');
+    if (emptyAlert) emptyAlert.classList.toggle('hidden', agg.hasData);
+
+    const k = agg.kpis;
+    const pk = agg.prevKpis;
+    const canComparePmt = (typeof isPmtFilterCompatible === 'function')
+      ? isPmtFilterCompatible(f, { ignoreStep: true })
+      : (!f.uf && !f.subChannel && !f.category);
+    const pmtAgg = (typeof aggregatePmtSlice === 'function' && canComparePmt)
+      ? aggregatePmtSlice(f, { forceProc: true })
+      : null;
+    const actProfPmt = (pmtAgg && pmtAgg.hasData && typeof computeUnifiedActualsForPmt === 'function')
+      ? computeUnifiedActualsForPmt(f, pmtAgg, { forceProc: true })
+      : null;
+    const pmtK = (pmtAgg && pmtAgg.hasData) ? pmtAgg.kpis : null;
+    const pmtRangeTip = (pmtAgg && pmtAgg.hasData)
+      ? `${fmtBrDayMonth(pmtAgg.range.startDate)}–${fmtBrDayMonth(pmtAgg.range.endDate)} (${pmtAgg.coveredDates.size}d fechados • Ativos)`
+      : '';
+
+    // Badges do cabeçalho da Aba 8
+    const fxBadge = document.getElementById('profitFxRateBadge');
+    if (fxBadge) {
+      fxBadge.textContent = k.fxRateWeighted > 0
+        ? `Câmbio Pond. USD: R$ ${fmtDec(k.fxRateWeighted, 4)}`
+        : 'Câmbio Pond.: sem base FX';
+    }
+    const retBadge = document.getElementById('profitMarginRetentionBadge');
+    if (retBadge) {
+      const retPct = k.totalAllCommBrl > 0 ? (k.contribBrl / k.totalAllCommBrl) * 100 : 0;
+      retBadge.textContent = `Retenção Líquida de Margem: ${fmtPct(retPct, 1)}`;
+    }
+
+    // 6 KPIs principais (selos de meta usam base conciliada D-1 ativos)
+    animateMetric('profKpiComm', k.commBrl, fmtBRL);
+    renderDeltaBadge('profKpiComm', k.commBrl, pk.prevCommBrl);
+    if (typeof renderTargetBadge === 'function') {
+      renderTargetBadge('profKpiComm', actProfPmt ? actProfPmt.commBrl : 0, pmtK ? pmtK.trBrutoBrl : 0, {
+        label: 'Meta D-1',
+        tooltip: pmtRangeTip,
+        hide: !canComparePmt || !pmtK
+      });
+    }
+    document.getElementById('profKpiCommSub').textContent =
+      `Take Rate Bruto: ${fmtPct(k.trGross, 1)} • ${fmtInt(k.orders)} ped.`;
+
+    animateMetric('profKpiRebate', k.rebateBrl, fmtBRL);
+    renderDeltaBadge('profKpiRebate', k.rebateBrl, pk.prevRebateBrl, { invert: true });
+    if (typeof renderTargetBadge === 'function') {
+      renderTargetBadge('profKpiRebate', actProfPmt ? actProfPmt.rebateBrl : 0, pmtK ? pmtK.rebate : 0, {
+        label: 'Orç. D-1',
+        tooltip: pmtRangeTip,
+        invert: true,
+        hide: !canComparePmt || !pmtK
+      });
+    }
+    const rebateOverComm = k.commBrl > 0 ? (k.rebateBrl / k.commBrl) * 100 : 0;
+    document.getElementById('profKpiRebateSub').textContent = `${fmtPct(rebateOverComm, 1)} da comissão bruta`;
+
+    animateMetric('profKpiContrib', k.contribBrl, fmtBRL);
+    renderDeltaBadge('profKpiContrib', k.contribBrl, pk.prevContribBrl);
+    if (typeof renderTargetBadge === 'function') {
+      renderTargetBadge('profKpiContrib', actProfPmt ? actProfPmt.contribBrl : 0, pmtK ? pmtK.trLiqBrl : 0, {
+        label: 'Meta D-1',
+        tooltip: pmtRangeTip,
+        hide: !canComparePmt || !pmtK
+      });
+    }
+    const contribEl = document.getElementById('profKpiContrib');
+    contribEl.className = `kpi-value ${k.contribBrl >= 0 ? 'text-emerald-700' : 'text-rose-600'}`;
+    document.getElementById('profKpiContribSub').textContent = (canComparePmt && pmtK && pmtK.trLiqPct > 0)
+      ? `TR Líq.: ${fmtPct(k.trNet, 1)} (Meta PMT: ${fmtPct(pmtK.trLiqPct, 1)})`
+      : `Take Rate Líquido: ${fmtPct(k.trNet, 1)}`;
+
+    document.getElementById('profKpiRoi').textContent =
+      k.rebateBrl > 0 ? `${fmtDec(k.roiRebate, 1)}x` : (k.commBrl > 0 ? 'Sem Rebate' : '0,0x');
+    document.getElementById('profKpiRoiSub').textContent =
+      k.rebateBrl > 0 ? `${fmtBRL(k.roiRebate)} comm. / R$ 1 rebate` : '100% da comissão retida';
+
+    animateMetric('profKpiFx', k.fxTotal, fmtUSD);
+    renderDeltaBadge('profKpiFx', k.fxTotal, pk.prevFxTotal);
+    document.getElementById('profKpiFxSub').textContent =
+      `Comissão FX: ${fmtUSD(k.fxComm)} • FX ${k.fxRateWeighted > 0 ? fmtDec(k.fxRateWeighted, 2) : '-'}`;
+
+    animateMetric('profKpiLostComm', k.lostCommBrl, fmtBRL);
+    renderDeltaBadge('profKpiLostComm', k.lostCommBrl, pk.prevLostCommBrl, { invert: true });
+    const lostShare = k.totalAllCommBrl > 0 ? (k.lostCommBrl / k.totalAllCommBrl) * 100 : 0;
+    document.getElementById('profKpiLostCommSub').textContent =
+      `${fmtInt(k.lostOrders)} ped. • ${fmtPct(lostShare, 1)} do bruto`;
+
+    renderProfitTrendChart(agg.byDate, f);
+    renderProfitWaterfallChart(k);
+    renderProfitScatterChart(agg.sellerRows, k.trNet, f);
+    renderProfitChannelChart(agg.byChannel, f);
+    renderProfitSellerTable(agg.sellerRows, k.contribBrl, f, pmtAgg?.bySeller || {});
+  }
+
+  function renderProfitTrendChart(byDate, f) {
+    const dates = Object.keys(byDate).sort();
+    const displayLabels = formatSeriesLabels(dates);
+    const selDate = f.date;
+    let datasets = [];
+    let scales = {};
+
+    if (profitChartMode === 'margin') {
+      datasets = [
+        {
+          type: 'bar',
+          label: 'Contribuição Líquida (R$)',
+          data: dates.map(d => Number((byDate[d].commBrl - byDate[d].rebateBrl).toFixed(2))),
+          backgroundColor: dates.map(d => {
+            const net = byDate[d].commBrl - byDate[d].rebateBrl;
+            if (selDate && selDate !== d) return 'rgba(16, 185, 129, 0.20)';
+            if (net < 0) return 'rgba(225, 29, 72, 0.78)';
+            return isPartialBucket(d) ? 'rgba(16, 185, 129, 0.45)' : 'rgba(16, 185, 129, 0.85)';
+          }),
+          stack: 'marg',
+          yAxisID: 'yVal'
+        },
+        {
+          type: 'bar',
+          label: 'Rebate Magalu (R$)',
+          data: dates.map(d => Number(byDate[d].rebateBrl.toFixed(2))),
+          backgroundColor: dates.map(d => {
+            if (selDate && selDate !== d) return 'rgba(245, 158, 11, 0.18)';
+            return isPartialBucket(d) ? 'rgba(245, 158, 11, 0.45)' : 'rgba(245, 158, 11, 0.80)';
+          }),
+          borderRadius: 4,
+          stack: 'marg',
+          yAxisID: 'yVal'
+        },
+        {
+          type: 'line',
+          label: 'Take Rate Líquido (%)',
+          data: dates.map(d => {
+            const g = byDate[d].gmvBrl;
+            return g > 0 ? Number((((byDate[d].commBrl - byDate[d].rebateBrl) / g) * 100).toFixed(1)) : 0;
+          }),
+          borderColor: '#1e293b',
+          backgroundColor: '#1e293b',
+          segment: buildPartialLineSegment(dates),
+          pointRadius: dates.map(d => (selDate && selDate === d) ? 7 : 3),
+          tension: 0.3,
+          yAxisID: 'yPct'
+        }
+      ];
+      scales = {
+        x: { stacked: true },
+        yVal: { type: 'linear', position: 'left', stacked: true, title: { display: true, text: 'Margem & Rebate (R$)' } },
+        yPct: { type: 'linear', position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Take Rate Líq. (%)' } }
+      };
+    } else {
+      datasets = [
+        {
+          type: 'bar',
+          label: 'Volume FX (US$)',
+          data: dates.map(d => Number(byDate[d].fxTotal.toFixed(2))),
+          backgroundColor: dates.map(d => {
+            if (selDate && selDate !== d) return 'rgba(2, 132, 199, 0.18)';
+            return isPartialBucket(d) ? 'rgba(2, 132, 199, 0.42)' : 'rgba(2, 132, 199, 0.80)';
+          }),
+          borderRadius: 4,
+          yAxisID: 'yUsd'
+        },
+        {
+          type: 'line',
+          label: 'Câmbio Médio Pond. (R$/US$)',
+          data: dates.map(d => byDate[d].fxTotal > 0 ? Number((byDate[d].fxBrlEquiv / byDate[d].fxTotal).toFixed(4)) : null),
+          borderColor: '#6366f1',
+          backgroundColor: '#6366f1',
+          segment: buildPartialLineSegment(dates),
+          pointRadius: 3,
+          tension: 0.25,
+          yAxisID: 'yFx'
+        }
+      ];
+      scales = {
+        yUsd: { type: 'linear', position: 'left', title: { display: true, text: 'Volume FX (US$)' } },
+        yFx: { type: 'linear', position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Câmbio (R$)' } }
+      };
+    }
+
+    syncChart('profitTrend', 'profitTrendChart', {
+      type: 'bar',
+      data: { labels: displayLabels, datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('date', dates[els[0].index]); },
+        plugins: { tooltip: { callbacks: { footer: (items) => partialTooltipFooter(items, dates) } } },
+        scales
+      }
+    });
+  }
+
+  function renderProfitWaterfallChart(k) {
+    const summaryEl = document.getElementById('profitWaterfallSummary');
+    if (k.totalAllCommBrl <= 0) {
+      if (charts.profitWaterfall) {
+        charts.profitWaterfall.destroy();
+        delete charts.profitWaterfall;
+      }
+      summaryEl.textContent = 'Sem dados de comissão no recorte atual.';
+      return;
+    }
+
+    const grossAll = k.totalAllCommBrl;
+    const afterCanc = grossAll - k.lostCommBrl;
+    const finalNet = afterCanc - k.rebateBrl;
+    const retPct = grossAll > 0 ? (finalNet / grossAll) * 100 : 0;
+
+    syncChart('profitWaterfall', 'profitWaterfallChart', {
+      type: 'bar',
+      data: {
+        labels: ['Comissão Bruta', '(-) Canc.', '(-) Rebate', 'Contrib. Líq.'],
+        datasets: [{
+          label: 'R$',
+          data: [
+            [0, grossAll],
+            [afterCanc, grossAll],
+            [Math.min(finalNet, afterCanc), Math.max(finalNet, afterCanc)],
+            [0, finalNet]
+          ],
+          backgroundColor: [
+            '#2563eb',
+            '#e11d48',
+            '#f59e0b',
+            finalNet >= 0 ? '#10b981' : '#dc2626'
+          ],
+          borderRadius: 5
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                const vals = [grossAll, -k.lostCommBrl, -k.rebateBrl, finalNet];
+                return ` ${fmtBRL(vals[ctx.dataIndex])}`;
+              }
+            }
+          }
+        }
+      }
+    });
+
+    summaryEl.innerHTML =
+      `De <strong>${fmtBRL(grossAll)}</strong> em comissão bruta, <strong>${fmtPct(retPct, 1)}</strong> (` +
+      `<strong>${fmtBRL(finalNet)}</strong>) permanece como contribuição líquida após cancelamentos (` +
+      `${fmtBRL(k.lostCommBrl)}) e rebate (${fmtBRL(k.rebateBrl)}).`;
+  }
+
+  function renderProfitScatterChart(sellerRows, benchTrNet, f) {
+    const active = sellerRows.filter(s => s.gmvBrl > 0);
+    const maxContrib = active.reduce((m, s) => Math.max(m, Math.abs(s.contribBrl)), 1);
+
+    const points = active.map(s => ({
+      x: Number(s.gmvBrl.toFixed(2)),
+      y: Number(s.trNet.toFixed(2)),
+      seller: s.id,
+      contrib: s.contribBrl,
+      trGross: s.trGross,
+      rebate: s.rebateBrl
+    }));
+
+    syncChart('profitScatter', 'profitScatterChart', {
+      type: 'scatter',
+      data: {
+        datasets: [{
+          label: 'Sellers Cross Border',
+          data: points,
+          pointRadius: active.map(s => {
+            const base = 7 + Math.round(Math.sqrt(Math.abs(s.contribBrl) / maxContrib) * 13);
+            return (f.seller === s.id) ? base + 3 : base;
+          }),
+          pointHoverRadius: 18,
+          backgroundColor: active.map(s => {
+            const isDim = f.seller !== 'ALL' && f.seller !== s.id;
+            const hex = s.trNet < 0 ? '#e11d48' : (s.trNet >= benchTrNet ? '#10b981' : '#2563eb');
+            return hexToRgba(hex, isDim ? 0.20 : 0.78);
+          }),
+          borderColor: active.map(s => (f.seller === s.id ? '#0f172a' : '#ffffff')),
+          borderWidth: active.map(s => (f.seller === s.id ? 2.5 : 1.5))
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => {
+          if (els.length > 0) {
+            const pt = points[els[0].index];
+            if (pt) toggleFilter('seller', pt.seller);
+          }
+        },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                const p = ctx.raw;
+                return [
+                  ` ${p.seller}`,
+                  ` GMV: ${fmtBRL(p.x)} | Contrib. Líq.: ${fmtBRL(p.contrib)}`,
+                  ` TR Líquido: ${fmtPct(p.y, 1)} (Bruto: ${fmtPct(p.trGross, 1)} | Rebate: ${fmtBRL(p.rebate)})`
+                ];
+              }
+            }
+          }
+        },
+        scales: {
+          x: { title: { display: true, text: 'GMV BRL (R$)' } },
+          y: { title: { display: true, text: 'Take Rate Líquido (%)' } }
+        }
+      }
+    });
+  }
+
+  function renderProfitChannelChart(byChannel, f) {
+    const entries = Object.entries(byChannel)
+      .filter(([, v]) => v.commBrl > 0 || v.rebateBrl > 0)
+      .sort((a, b) => (b[1].commBrl - b[1].rebateBrl) - (a[1].commBrl - a[1].rebateBrl))
+      .slice(0, 8);
+    const labels = entries.map(e => e[0]);
+
+    syncChart('profitChannel', 'profitChannelChart', {
+      type: 'bar',
+      data: {
+        labels,
+        datasets: [
+          {
+            label: 'Contribuição Líquida (R$)',
+            data: entries.map(([, v]) => Number((v.commBrl - v.rebateBrl).toFixed(2))),
+            backgroundColor: labels.map(ch => (!f.salesChannel || f.salesChannel === ch) ? '#10b981' : 'rgba(16, 185, 129, 0.22)'),
+            stack: 'ch'
+          },
+          {
+            label: 'Rebate Magalu (R$)',
+            data: entries.map(([, v]) => Number(v.rebateBrl.toFixed(2))),
+            backgroundColor: labels.map(ch => (!f.salesChannel || f.salesChannel === ch) ? '#f59e0b' : 'rgba(245, 158, 11, 0.22)'),
+            borderRadius: 4,
+            stack: 'ch'
+          }
+        ]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        onHover: onChartHoverCursor,
+        onClick: (evt, els) => { if (els.length > 0) toggleFilter('salesChannel', labels[els[0].index]); },
+        scales: { x: { stacked: true }, y: { stacked: true } },
+        plugins: {
+          legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } },
+          tooltip: {
+            callbacks: {
+              afterBody: (items) => {
+                if (!items.length) return '';
+                const obj = entries[items[0].dataIndex][1];
+                const trG = obj.gmvBrl > 0 ? (obj.commBrl / obj.gmvBrl) * 100 : 0;
+                const trN = obj.gmvBrl > 0 ? ((obj.commBrl - obj.rebateBrl) / obj.gmvBrl) * 100 : 0;
+                return `Take Rate Bruto: ${fmtPct(trG, 1)} | Líquido: ${fmtPct(trN, 1)}`;
+              }
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function renderProfitSellerTable(sellerRows, totalContrib, f, pmtBySeller = {}) {
+    const query = (document.getElementById('profitSellerSearch')?.value || '').trim().toLowerCase();
+    const enrichedRows = sellerRows.map(r => {
+      const m = pmtBySeller[r.id];
+      const metaTrLiqPct = (m && m.procGmv > 0) ? m.trLiqPct : 0;
+      const metaTrLiqBrl = m ? m.trLiqBrl : 0;
+      return {
+        ...r,
+        metaTrLiqPct,
+        metaTrLiqBrl,
+        trNetVsMeta: (metaTrLiqPct > 0 && r.gmvBrl > 0) ? (r.trNet - metaTrLiqPct) : -999
+      };
+    });
+    lastProfitSellerRows = enrichedRows;
+
+    const visible = enrichedRows
+      .filter(r => (r.gmvBrl > 0 || r.rebateBrl > 0 || r.lostCommBrl > 0))
+      .filter(r => !query || r.id.toLowerCase().includes(query) || r.currency.toLowerCase().includes(query))
+      .sort((a, b) => compareSortValues(a, b, profitMatrixSort.key, profitMatrixSort.dir));
+
+    const tbody = document.getElementById('profitSellerTableBody');
+    if (!visible.length) {
+      tbody.innerHTML = '<tr><td colspan="14" class="py-6 text-center text-slate-400">Nenhum registro de rentabilidade para os filtros selecionados.</td></tr>';
+      return;
+    }
+
+    const maxContrib = visible.reduce((m, r) => Math.max(m, Math.abs(r.contribBrl)), 1);
+
+    tbody.innerHTML = visible.map(r => {
+      const isSel = f.seller === r.id;
+      const isDim = f.seller !== 'ALL' && !isSel;
+      const share = totalContrib > 0 ? (r.contribBrl / totalContrib) * 100 : 0;
+      const barW = Math.max(3, Math.min(100, (Math.max(0, r.contribBrl) / maxContrib) * 100));
+      const trNetCls = r.trNet >= 15
+        ? 'bg-emerald-50 text-emerald-700'
+        : (r.trNet >= 8 ? 'bg-amber-50 text-amber-700' : 'bg-rose-50 text-rose-700');
+      const roiLabel = r.rebateBrl > 0 ? `${fmtDec(r.roiRebate, 1)}x` : (r.commBrl > 0 ? 's/ Reb.' : '-');
+      const fxCell = r.fxRate > 0 ? `${escHtml(r.currency)} ${fmtDec(r.fxRate, 2)}` : 'BRL';
+
+      return `
+        <tr onclick="toggleFilter('seller', '${escJs(r.id)}')"
+            class="cursor-pointer transition ${isSel ? 'bg-blue-50 ring-1 ring-inset ring-blue-300' : 'hover:bg-slate-50'} ${isDim ? 'opacity-40' : ''}">
+          <td class="py-2 pr-2 font-bold text-blue-700 whitespace-nowrap">${escHtml(r.id)}</td>
+          <td class="py-2 px-2 text-right text-slate-500 font-mono text-[11px] whitespace-nowrap">${fxCell}</td>
+          <td class="py-2 px-2 text-right text-slate-700">${fmtBRL(r.gmvBrl)}</td>
+          <td class="py-2 px-2 text-right text-sky-700 font-medium">${r.fxTotal > 0 ? fmtUSD(r.fxTotal) : '-'}</td>
+          <td class="py-2 px-2 text-right font-semibold text-slate-900">${fmtBRL(r.commBrl)}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${fmtPct(r.trGross, 1)}</td>
+          <td class="py-2 px-2 text-right text-amber-700 font-medium">${fmtBRL(r.rebateBrl)}</td>
+          <td class="py-2 px-2 text-right font-bold ${r.contribBrl >= 0 ? 'text-emerald-700' : 'text-rose-600'}">${fmtBRL(r.contribBrl)}</td>
+          <td class="py-2 px-2 text-right">
+            <span class="px-1.5 py-0.5 rounded font-bold ${trNetCls}">${fmtPct(r.trNet, 1)}</span>
+          </td>
+          <td class="py-2 px-2 text-right text-slate-500" title="Meta Contribuição: ${fmtBRL(r.metaTrLiqBrl)}">
+            ${r.metaTrLiqPct > 0 ? fmtPct(r.metaTrLiqPct, 1) : '-'}
+          </td>
+          <td class="py-2 px-2 text-right font-bold ${r.trNetVsMeta === -999 ? 'text-slate-400' : (r.trNetVsMeta >= 0 ? 'text-emerald-600' : 'text-rose-600')}">
+            ${r.trNetVsMeta === -999 ? '-' : `${r.trNetVsMeta >= 0 ? '+' : ''}${fmtDec(r.trNetVsMeta, 1)} p.p.`}
+          </td>
+          <td class="py-2 px-2">
+            <div class="flex items-center gap-1.5">
+              <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                <div class="data-bar-fill bg-emerald-500 h-2 rounded-full" style="width: ${barW}%"></div>
+              </div>
+              <span class="text-[11px] text-slate-500 w-9 text-right">${fmtPct(share, 0)}</span>
+            </div>
+          </td>
+          <td class="py-2 px-2 text-right font-semibold ${r.rebateBrl > 0 && r.roiRebate < 2 ? 'text-rose-600' : 'text-indigo-700'}">${roiLabel}</td>
+          <td class="py-2 pl-2 text-right ${r.lostCommBrl > 0 ? 'text-rose-600 font-semibold' : 'text-slate-400'}">${fmtBRL(r.lostCommBrl)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function exportProfitCsv() {
+    if (!lastProfitSellerRows.length) return;
+    const lines = [[
+      'seller_id', 'moeda', 'cambio_pond', 'subpedidos', 'gmv_brl', 'total_fx',
+      'comissao_bruta_brl', 'take_rate_bruto_pct', 'rebate_magalu_brl',
+      'contribuicao_liq_brl', 'take_rate_liq_pct', 'meta_tr_liq_pct', 'delta_tr_meta_pp', 'roi_rebate_x', 'comissao_perdida_canc_brl'
+    ].join(',')];
+
+    lastProfitSellerRows
+      .filter(r => r.gmvBrl > 0 || r.rebateBrl > 0 || r.lostCommBrl > 0)
+      .forEach(r => {
+        lines.push([
+          r.id, r.currency, r.fxRate.toFixed(4), r.orders, r.gmvBrl.toFixed(2), r.fxTotal.toFixed(2),
+          r.commBrl.toFixed(2), r.trGross.toFixed(2), r.rebateBrl.toFixed(2),
+          r.contribBrl.toFixed(2), r.trNet.toFixed(2),
+          (r.metaTrLiqPct || 0).toFixed(2),
+          r.trNetVsMeta === -999 ? '' : r.trNetVsMeta.toFixed(2),
+          r.rebateBrl > 0 ? r.roiRebate.toFixed(2) : '',
+          r.lostCommBrl.toFixed(2)
+        ].join(','));
+      });
+
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cbt_rentabilidade_${profitOrderScope.toLowerCase()}_${rawPayload.startDate}_${rawPayload.endDate}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+</script>

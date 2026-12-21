@@ -1,0 +1,106 @@
+<!-- =========================================================================
+     ABA 4: PRAZOS & NÍVEL DE SERVIÇO (SLA)
+     Controlador JS: Scripts_CatalogoSla.html
+     ========================================================================= -->
+<section id="tab_sla" role="tabpanel" aria-labelledby="tabBtn_sla" class="hidden space-y-6">
+
+  <!-- 1. INDICADORES DE NÍVEL DE SERVIÇO LOGÍSTICO (6 KPIs) -->
+  <section aria-label="Indicadores de prazos e nível de serviço" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+    <article class="kpi-card kpi-card-base animate-enter delay-1 border-t-emerald-500">
+      <p class="kpi-label">OTD (Entregas no Prazo)</p>
+      <p class="kpi-value text-emerald-600" id="slaOtdPct">0,0%</p>
+      <p class="kpi-sub" id="slaDeliveredSub">0 entregues medidos</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-2 border-t-blue-600">
+      <p class="kpi-label">Prometido vs. Realizado</p>
+      <p class="kpi-value text-slate-900" id="slaActualVsProm">- / - d</p>
+      <p class="kpi-sub">Realizado / Prometido (dias úteis)</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-3 border-t-indigo-500">
+      <p class="kpi-label">Folga / Desvio Médio</p>
+      <p class="kpi-value text-indigo-600" id="slaDeltaDays">0,0 d</p>
+      <p class="kpi-sub" id="slaDeltaHint">Abaixo de 0 = entregue antes</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-4 border-t-amber-500">
+      <p class="kpi-label">SLA Expedição (Seller)</p>
+      <p class="kpi-value text-slate-900" id="slaDispatchDays">- dias</p>
+      <p class="kpi-sub" id="slaTrackingPct">Rastreio informado: 0%</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-5 border-t-cyan-500">
+      <p class="kpi-label">Trânsito (Transportadora)</p>
+      <p class="kpi-value text-slate-900" id="slaTransitDays">- dias</p>
+      <p class="kpi-sub" id="slaTransitSub">Da postagem até a entrega</p>
+    </article>
+
+    <article role="button" tabindex="0" onclick="toggleFilter('slaBucket', '6. Em Aberto: Atrasado')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleFilter('slaBucket','6. Em Aberto: Atrasado');}" title="Clique para filtrar apenas pedidos atrasados em aberto" class="kpi-card kpi-card-base cursor-pointer animate-enter delay-6 border-t-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-400">
+      <p class="kpi-label">Backlog Crítico em Aberto ▾</p>
+      <p class="kpi-value text-rose-600" id="slaOverdueOpen">0</p>
+      <p class="kpi-sub" id="slaDue48hSub">0 vencem em até 48h</p>
+    </article>
+  </section>
+
+  <!-- 2. EVOLUÇÃO TEMPORAL DE OTD + DISTRIBUIÇÃO DE CUMPRIMENTO & BACKLOG -->
+  <section aria-label="Evolução de OTD e faixas de cumprimento de SLA" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <article aria-labelledby="slaTrendTitle" class="panel-card lg:col-span-7">
+      <header class="mb-3">
+        <h2 id="slaTrendTitle" class="panel-title">Evolução: OTD (%) e Prazo Prometido vs. Realizado</h2>
+        <p class="text-xs text-slate-400">Clique em um ponto/barra para isolar o período nas UFs e lojas</p>
+      </header>
+      <div class="h-72">
+        <canvas id="slaTrendChart" aria-label="Gráfico de evolução de OTD e prazos prometido versus realizado"></canvas>
+      </div>
+    </article>
+
+    <article aria-labelledby="slaBucketTitle" class="panel-card lg:col-span-5">
+      <header class="mb-3">
+        <h2 id="slaBucketTitle" class="panel-title">Distribuição de Cumprimento & Backlog</h2>
+        <p class="text-xs text-slate-400">Clique em uma faixa para cruzar a curva temporal e os estados</p>
+      </header>
+      <div class="h-72">
+        <canvas id="slaBucketChart" aria-label="Gráfico horizontal de distribuição de subpedidos por faixa de SLA"></canvas>
+      </div>
+    </article>
+  </section>
+
+  <!-- 3. LEAD TIME POR LOJA + MATRIZ REGIONAL DE SLA POR UF -->
+  <section aria-label="Decomposição do lead time por loja e matriz regional por UF" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <article aria-labelledby="slaStoreLeadTitle" class="panel-card lg:col-span-5">
+      <header class="mb-3">
+        <h2 id="slaStoreLeadTitle" class="panel-title">Decomposição do Lead Time por Loja (Dias Úteis)</h2>
+        <p class="text-xs text-slate-400">Clique em uma loja para cruzar todo o painel</p>
+      </header>
+      <div class="h-80">
+        <canvas id="slaStoreLeadChart" aria-label="Gráfico empilhado de expedição e trânsito por loja"></canvas>
+      </div>
+    </article>
+
+    <article aria-labelledby="slaUfTableTitle" class="panel-card lg:col-span-7">
+      <header class="mb-3">
+        <h2 id="slaUfTableTitle" class="panel-title">Matriz Regional de Prazos e Nível de Serviço por UF</h2>
+        <p class="panel-subtitle">Clique em um estado para cruzar OTD histórico, lojas e vendas naquela UF</p>
+      </header>
+
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col" class="py-2 pr-2 sortable" onclick="sortTable('slaUf', 'uf')">UF</th>
+              <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('slaUf', 'delivered')">Entregues ▾</th>
+              <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('slaUf', 'promised')">Prometido</th>
+              <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('slaUf', 'actual')">Realizado</th>
+              <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortTable('slaUf', 'delta')">Desvio</th>
+              <th scope="col" class="py-2 px-2 w-32 sortable" onclick="sortTable('slaUf', 'otd')">% No Prazo (OTD)</th>
+              <th scope="col" class="py-2 pl-2 text-right sortable" onclick="sortTable('slaUf', 'overdue')">Atraso Aberto</th>
+            </tr>
+          </thead>
+          <tbody id="slaUfTableBody"></tbody>
+        </table>
+      </div>
+    </article>
+  </section>
+
+</section>

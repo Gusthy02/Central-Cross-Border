@@ -1,0 +1,209 @@
+<!-- =========================================================================
+     ABA 0: INTRADAY (AO VIVO — HORA A HORA)
+     Controlador JS: Scripts_Intraday.html
+     Escopo: Pacote C (1h/1h) + Giba (2h/2h) + Curva Meta PMT Hoje
+     ========================================================================= -->
+<section id="tab_intraday" role="tabpanel" aria-labelledby="tabBtn_intraday" class="hidden space-y-5">
+
+  <!-- 1. BARRA DE STATUS AO VIVO, PACING DO DIA E CONTROLES -->
+  <section aria-label="Status e controles do painel intraday" class="panel-card !py-3.5 !px-4 space-y-3">
+    <div class="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2.5">
+        <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200">
+          <span aria-hidden="true" class="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Ao Vivo (D0)</span>
+        </div>
+        <span id="intraLastUpdateBadge" class="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-50 text-slate-700 border border-slate-200 tabular-nums">
+          Pacote C (1h): aguardando...
+        </span>
+        <span id="intraGibaUpdateBadge" class="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-50 text-slate-700 border border-slate-200 tabular-nums">
+          Giba (2h): aguardando...
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <div role="group" aria-label="Modo da curva horária" class="segmented-group text-xs">
+          <button type="button" id="intraViewBtn_cum" onclick="setIntradayViewMode('cum')" class="px-2.5 py-1 rounded-md font-semibold bg-white text-blue-600 shadow-sm transition">Acumulado</button>
+          <button type="button" id="intraViewBtn_hourly" onclick="setIntradayViewMode('hourly')" class="px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition">Hora a Hora</button>
+        </div>
+
+        <div role="group" aria-label="Métrica da curva horária" class="segmented-group text-xs">
+          <button type="button" id="intraMetricBtn_procGmv" onclick="setIntradayMetric('procGmv')" class="px-2.5 py-1 rounded-md font-semibold bg-white text-blue-600 shadow-sm transition">GMV Proc.</button>
+          <button type="button" id="intraMetricBtn_captGmv" onclick="setIntradayMetric('captGmv')" class="px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition">GMV Capt.</button>
+          <button type="button" id="intraMetricBtn_orders" onclick="setIntradayMetric('orders')" class="px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition">Pedidos</button>
+          <button type="button" id="intraMetricBtn_sessions" onclick="setIntradayMetric('sessions')" class="px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition">Visitas</button>
+        </div>
+
+        <button type="button" id="btnRefreshIntraday" onclick="loadIntradayData(true)" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0086ff] hover:bg-[#006fd6] active:scale-95 text-white shadow-sm transition">
+          <span>↻</span>
+          <span>Atualizar</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Barra Visual de Pacing do Dia (00h -> hora atual -> 23h) -->
+    <div id="intraDayPacingStrip" class="pt-2.5 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
+      <div class="flex flex-wrap items-center gap-x-5 gap-y-1">
+        <span class="font-semibold text-slate-700" id="intraClockProgressLabel">Janela 00h–--h (--% da curva diária)</span>
+        <span class="text-slate-500">Esperado até agora: <strong id="intraMetaExpectedLabel" class="text-slate-800 tabular-nums">-</strong></span>
+        <span class="text-slate-500">Meta Dia PMT: <strong id="intraMetaFullDayLabel" class="text-slate-800 tabular-nums">-</strong></span>
+      </div>
+      <div class="flex items-center gap-2.5 min-w-[220px] lg:w-72">
+        <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden border border-slate-200/70">
+          <div id="intraDayProgressBar" class="data-bar-fill bg-[#0086ff] h-2 rounded-full" style="width: 0%"></div>
+        </div>
+        <span id="intraDayProgressPct" class="text-[11px] font-bold text-slate-700 w-12 text-right tabular-nums">0%</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Alerta condicional se tabela intraday ainda estiver vazia -->
+  <div id="intraEmptyAlert" role="alert" class="hidden bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-xl text-xs">
+    <strong>Atenção:</strong> A tabela <code>tb_painel_seller_intraday</code> ainda não possui dados de hoje. Execute <code>executarCargaInicialIntradayComGiba()</code> no <strong>AgendadorIntraday.gs</strong> uma vez para popular hoje e o baseline horário dos últimos 28 dias.
+  </div>
+
+  <!-- 2. 6 KPIs AO VIVO DO DIA (HIERARQUIA LIMPA) -->
+  <section aria-label="Indicadores intraday de hoje" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+    <article class="kpi-card kpi-card-base animate-enter delay-1 border-t-[#0086ff]">
+      <p class="kpi-label">GMV Processado Hoje</p>
+      <p class="kpi-value text-[#0086ff]" id="intraKpiProcGmv">R$ 0,00</p>
+      <p class="kpi-sub" id="intraKpiProcSub">0 ped. aprovados</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-2 border-t-slate-300">
+      <p class="kpi-label">GMV Captado Hoje</p>
+      <p class="kpi-value text-slate-900" id="intraKpiCaptGmv">R$ 0,00</p>
+      <p class="kpi-sub" id="intraKpiCaptSub">0 ped. • Aprov.: 0,0%</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-3 border-t-[#0086ff]">
+      <p class="kpi-label">Fechamento Est. Hoje</p>
+      <p class="kpi-value text-slate-900" id="intraKpiDayEst">R$ 0,00</p>
+      <p class="kpi-sub" id="intraKpiDayEstSub">Meta Dia PMT: -</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-4 border-t-slate-300">
+      <p class="kpi-label">Visitas &amp; Conversão</p>
+      <p class="kpi-value text-slate-900" id="intraKpiSessions">0</p>
+      <p class="kpi-sub" id="intraKpiConvSub">Conv. Proc.: 0,00% • Capt.: 0,00%</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-5 border-t-emerald-500">
+      <p class="kpi-label">Margem Parcial Hoje</p>
+      <p class="kpi-value text-emerald-700" id="intraKpiContrib">R$ 0,00</p>
+      <p class="kpi-sub" id="intraKpiContribSub">Com.: R$ 0 • Reb.: R$ 0</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-6 border-t-rose-400">
+      <p class="kpi-label">Reembolsos Giba (2h)</p>
+      <p class="kpi-value text-rose-600" id="intraKpiGiba">0</p>
+      <p class="kpi-sub" id="intraKpiGibaSub">GMV est.: R$ 0,00</p>
+    </article>
+  </section>
+
+  <!-- 3. CURVA HORÁRIA (HOJE vs ONTEM vs MÉDIA 4 SEM. vs META PMT) + CANAIS -->
+  <section aria-label="Curva horária e canais intraday" class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+    <article class="panel-card lg:col-span-8">
+      <header class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+          <h2 id="intraCurveTitle" class="panel-title">Curva Acumulada do Dia (00h–23h) — GMV Processado</h2>
+          <p id="intraCurveHint" class="panel-subtitle">Hoje vs. Ontem vs. Média 4 semanas (mesmo dia da semana) vs. Curva Meta PMT</p>
+        </div>
+        <span id="intraPacingPill" class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600 tabular-nums">
+          Pacing até agora: -
+        </span>
+      </header>
+      <div class="h-80">
+        <canvas id="intraHourlyChart"></canvas>
+      </div>
+    </article>
+
+    <article class="panel-card lg:col-span-4 flex flex-col justify-between space-y-4">
+      <div>
+        <header class="mb-2.5">
+          <h2 class="panel-title">Macrocanais Hoje vs. Meta Dia</h2>
+          <p class="panel-subtitle">Clique em um canal para cruzar todo o painel</p>
+        </header>
+        <div class="table-scroll">
+          <table class="data-table text-xs">
+            <thead>
+              <tr>
+                <th scope="col" class="py-1.5 pr-2">Canal</th>
+                <th scope="col" class="py-1.5 px-2 text-right">Proc. Hoje</th>
+                <th scope="col" class="py-1.5 px-2 text-right">Meta Dia</th>
+                <th scope="col" class="py-1.5 pl-2 text-right">% Dia</th>
+              </tr>
+            </thead>
+            <tbody id="intraChannelTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="pt-3 border-t border-slate-100">
+        <header class="mb-2">
+          <h3 class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Aquisição GA4 Hoje (Sessões)</h3>
+        </header>
+        <div id="intraAcqPills" class="flex flex-wrap gap-1.5"></div>
+      </div>
+    </article>
+  </section>
+
+  <!-- 4. MATRIZ INTRADAY POR SELLER (18 CONTAS) -->
+  <section aria-labelledby="intraSellerMatrixTitle" class="panel-card">
+    <header class="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <div>
+        <h2 id="intraSellerMatrixTitle" class="panel-title">Performance Ao Vivo por Seller (00h até agora)</h2>
+        <p class="panel-subtitle">Clique em um seller para filtrar todo o painel • Meta Agora = Meta PMT do dia × peso horário histórico</p>
+      </div>
+      <label for="intraSellerSearch" class="sr-only">Filtrar seller</label>
+      <input type="search" id="intraSellerSearch" oninput="renderIntradayTab()" placeholder="Filtrar seller_id..." class="ui-input border rounded-lg px-3 py-1.5 text-xs w-56">
+    </header>
+
+    <div class="table-scroll">
+      <table class="data-table text-xs">
+        <thead>
+          <tr>
+            <th scope="col" class="py-2 pr-2 sortable" onclick="sortIntradayTable('id')">Seller ID</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortIntradayTable('sessions')">Visitas</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortIntradayTable('convProc')">Conv. %</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortIntradayTable('captOrders')">Ped. Capt.</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortIntradayTable('procOrders')">Ped. Proc.</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortIntradayTable('approval')">% Aprov.</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortIntradayTable('procGmv')">GMV Proc. ▾</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortIntradayTable('metaExpected')">Meta Agora</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortIntradayTable('pacingPct')">% Pacing</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortIntradayTable('commBrl')">Comissão</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortIntradayTable('rebateBrl')">Rebate</th>
+            <th scope="col" class="py-2 pl-2 text-right sortable" onclick="sortIntradayTable('gibaTickets')">Giba (2h)</th>
+          </tr>
+        </thead>
+        <tbody id="intraSellerTableBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 5. TOP UFs HOJE + MOTIVOS DE REEMBOLSO GIBA HOJE -->
+  <section aria-label="Estados e motivos de reembolso hoje" class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+    <article class="panel-card">
+      <header class="mb-3">
+        <h2 class="panel-title">Top 8 Estados (UF) Hoje por GMV Processado</h2>
+        <p class="panel-subtitle">Clique em uma barra para filtrar a UF no painel</p>
+      </header>
+      <div class="h-60">
+        <canvas id="intraUfChart"></canvas>
+      </div>
+    </article>
+
+    <article class="panel-card">
+      <header class="flex items-center justify-between gap-2 mb-3">
+        <div>
+          <h2 class="panel-title">Reembolsos Giba Autorizados Hoje (2h em 2h)</h2>
+          <p class="panel-subtitle">Distribuição por motivo nos sellers Cross Border</p>
+        </div>
+        <span id="intraGibaTotalPill" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200 tabular-nums">0 tickets</span>
+      </header>
+      <div id="intraGibaReasonsList" class="space-y-2"></div>
+    </article>
+  </section>
+
+</section>

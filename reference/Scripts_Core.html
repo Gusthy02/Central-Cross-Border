@@ -1,0 +1,1388 @@
+<script>
+  // =========================================================================
+  // 1. ESTADO GLOBAL, CONSTANTES E CONFIGURAÇÕES COMPARTILHADAS
+  // =========================================================================
+  const TAB_IDS = ['intraday', 'cbt', 'sales', 'traffic', 'catalog', 'sla', 'cancel', 'promo', 'profit'];
+  const SEARCH_INPUT_IDS = ['intraSellerSearch', 'cbtSellerSearch', 'profitSellerSearch', 'catalogSearch', 'cancelSkuSearch', 'soldSkuSearch', 'promoSkuSearch'];
+
+  const CLS_TAB_ACTIVE = 'top-tab-btn top-tab-btn-active';
+  const CLS_TAB_INACTIVE = 'top-tab-btn';
+  const CLS_PRESET_ACTIVE = 'preset-btn preset-btn-active';
+  const CLS_PRESET_INACTIVE = 'preset-btn preset-btn-inactive';
+
+  const DEFAULT_FILTER_STATE = Object.freeze({
+    seller: 'ALL',
+    step: 'ALL',
+    date: null,
+    uf: null,
+    salesChannel: null,
+    subChannel: null,
+    acqChannel: null,
+    device: null,
+    category: null,
+    stockHealth: 'ALL',
+    slaBucket: null,
+    cancelStage: null,
+    cancelReason: null,
+    promoType: null,
+    promoCampaign: null
+  });
+
+  let rawPayload = null;
+  let activeTab = 'cbt';
+  let orderViewMode = 'PROC';
+  let channelGranularity = 'MACRO';
+  let promoOrderScope = 'ACTIVE';
+  let promoChartMode = 'funding';
+  let dailyMetricMode = 'gmv';
+
+  const charts = {};
+  const dirtyTabs = new Set(TAB_IDS);
+  const sessionPayloadCache = new Map();
+  const filterState = { ...DEFAULT_FILTER_STATE };
+
+  const sortConfig = {
+    stores: { key: 'gmv', dir: 'desc' },
+    soldSkus: { key: 'valor_venda', dir: 'desc' },
+    cats: { key: 'sessions_period', dir: 'desc' },
+    slaUf: { key: 'delivered', dir: 'desc' },
+    cancelCats: { key: 'gmv', dir: 'desc' },
+    cancelSkus: { key: 'units', dir: 'desc' },
+    promoCampaigns: { key: 'rebate', dir: 'desc' },
+    promoSkus: { key: 'rebate', dir: 'desc' }
+  };
+
+  const STEP_COLORS = {
+    'Entregue': '#10b981',
+    'Em Transporte': '#2563eb',
+    'Em Preparação / Faturamento': '#3b82f6',
+    'Pagamento / Análise': '#6366f1',
+    'Em Processamento': '#94a3b8',
+    'Ocorrência Logística / Fiscal': '#f59e0b',
+    'Devolução / Troca': '#8b5cf6',
+    'Cancelado': '#ef4444'
+  };
+
+  const SLA_BUCKET_COLORS = {
+    '1. Antecipado (>3d)': '#059669',
+    '2. No Prazo (0 a 3d)': '#10b981',
+    '3. Atraso Leve (1-3d)': '#f59e0b',
+    '4. Atraso Moderado (4-7d)': '#f97316',
+    '5. Atraso Crítico (>7d)': '#ef4444',
+    '6. Em Aberto: Atrasado': '#dc2626',
+    '7. Em Aberto: Vence 48h': '#eab308',
+    '8. Em Aberto: No Prazo': '#3b82f6',
+    'Entregue (Sem Prazo)': '#94a3b8'
+  };
+
+  const CANCEL_STAGE_COLORS = {
+    '1. Pré-Postagem (Expedição)': '#f59e0b',
+    '2. Em Trânsito (Pós-Postagem)': '#ef4444',
+    '3. Pós-Entrega (Devolução)': '#8b5cf6'
+  };
+
+  const PROMO_TYPE_COLORS = {
+    'Campanha (% OFF)': '#10b981',
+    'Cupom de Desconto': '#6366f1',
+    'Desconto Fixo (R$)': '#f59e0b',
+    'Subsídio de Frete': '#06b6d4',
+    'Outras Promoções': '#64748b'
+  };
+
+  const PALETTE = ['#2563eb', '#10b981', '#6366f1', '#f59e0b', '#8b5cf6', '#06b6d4', '#ec4899', '#64748b'];
+
+  const KPI_GLOSSARY = {
+    kpiSessions: 'Sessões únicas GA4 em páginas de produto das lojas selecionadas.',
+    kpiConvRate: 'Subpedidos divididos pelas sessões GA4 no mesmo recorte.',
+    kpiGmv: 'Processados: data de aprovação de pagamento (padrão Jarvis). Captados: data de criação no checkout.',
+    kpiNetRev: 'GMV Bruto deduzido dos descontos promocionais aplicados no pedido.',
+    kpiDiscount: 'Soma dos descontos aplicados (cupons, campanhas % OFF e Pix). Clique para abrir Rebate.',
+    kpiSla: 'Prazo prometido médio em dias úteis e atrasos em aberto medidos pela base oficial Levers.',
+    catAvailPct: 'Percentual de SKUs ativos que possuem estoque disponível para venda imediata.',
+    catExposurePct: 'Percentual do portfólio ativo que recebeu ao menos 1 visita nos últimos 30 dias.',
+    slaOtdPct: 'On-Time Delivery (Levers): percentual de pedidos entregues até a data prometida ao cliente.',
+    slaDispatchDays: 'Tempo médio em dias entre aprovação do pagamento e postagem pelo seller.',
+    slaOverdueOpen: 'Pedidos não entregues cuja data prometida ao cliente já expirou.',
+    cancKpiTickets: 'Tickets com reembolso autorizado na plataforma Giba pela data de autorização.',
+    promoKpiRebate: 'Valor subsidiado pelo Magalu (campo refund do Promocional 3P) que retorna ao seller.',
+    promoKpiSellerCost: 'Parcela efetiva do desconto financiada pela margem da loja (Desconto Total - Rebate Magalu).',
+    promoKpiRoi: 'Alavancagem comercial: quantos reais de GMV promocionado foram gerados para cada R$ 1 investido pelo seller.',
+    cbtKpiMtdForecast: 'GMV realizado no mês atual (MTD) somado à projeção Holt-Winters para os dias restantes.',
+    cbtKpiNext14Gmv: 'Projeção de GMV para os próximos 14 dias usando Holt-Winters amortecido, sazonalidade semanal e efeito quinzena.',
+    cbtKpiLostRupture: 'Estimativa de receita perdida: visitas dos últimos 30d em SKUs com estoque ≤ 3 multiplicadas por conversão e ticket médio.',
+    cbtKpiSlaRisk: 'Soma de subpedidos já atrasados em aberto com os que vencem o prazo prometido nas próximas 48 horas.',
+    profKpiComm: 'Comissão bruta retida pelo Magalu (campo fee_total do Maestro por data de aprovação de pagamento).',
+    profKpiRebate: 'Total de subsídio promocional financiado pelo Magalu (refund do Promocional 3P) no mesmo escopo.',
+    profKpiContrib: 'Margem de contribuição direta Magalu: Comissão Bruta deduzida do Rebate pago pelo Magalu.',
+    profKpiRoi: 'Quantos reais de comissão bruta foram gerados para cada R$ 1 de rebate subsidiado pelo Magalu.',
+    profKpiFx: 'Volume de vendas e comissão na moeda estrangeira original (USD/EUR) com taxa de câmbio ponderada.',
+    profKpiLostComm: 'Comissão bruta de pedidos já aprovados que foram cancelados posteriormente.',
+    intraKpiProcGmv: 'GMV de pedidos aprovados hoje (00h até a última carga horária do Apolo).',
+    intraKpiCaptGmv: 'GMV de pedidos gerados no checkout hoje e taxa de aprovação ao vivo.',
+    intraKpiDayEst: 'Projeção de fechamento de hoje dividindo o GMV atual pelo peso horário acumulado dos últimos 4 mesmos dias da semana.',
+    intraKpiSessions: 'Sessões GA4 registradas hoje em páginas de produto dos 18 sellers CBT.',
+    intraKpiContrib: 'Comissão bruta Maestro deduzida do rebate Magalu acumulado nas horas de hoje.',
+    intraKpiGiba: 'Tickets com reembolso autorizado hoje no Giba (atualização automática a cada 2 horas).'
+  };
+
+  // Defaults globais do Chart.js (visual limpo e reativo ao tema Claro/Escuro)
+  Chart.defaults.animation.duration = 200;
+  Chart.defaults.animation.easing = 'easeOutQuart';
+  Chart.defaults.font.family = "'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif";
+  Chart.defaults.font.size = 11;
+  Chart.defaults.plugins.tooltip.padding = 11;
+  Chart.defaults.plugins.tooltip.cornerRadius = 10;
+  Chart.defaults.plugins.legend.labels.usePointStyle = true;
+  Chart.defaults.plugins.legend.labels.pointStyle = 'circle';
+  Chart.defaults.plugins.legend.labels.boxWidth = 7;
+  Chart.defaults.plugins.legend.labels.boxHeight = 7;
+
+  function applyChartThemeDefaults(theme) {
+    const isDark = theme === 'dark';
+    const textColor = isDark ? '#94a3b8' : '#64748b';
+    const gridColor = isDark ? 'rgba(148, 163, 184, 0.11)' : 'rgba(148, 163, 184, 0.16)';
+    const tipBg = isDark ? 'rgba(2, 6, 23, 0.96)' : 'rgba(15, 23, 42, 0.94)';
+
+    Chart.defaults.color = textColor;
+    Chart.defaults.borderColor = gridColor;
+    Chart.defaults.plugins.tooltip.backgroundColor = tipBg;
+
+    Object.values(charts).forEach(c => {
+      if (!c) return;
+      if (c.options && c.options.scales) {
+        Object.values(c.options.scales).forEach(sc => {
+          if (!sc) return;
+          sc.ticks = Object.assign({}, sc.ticks, { color: textColor });
+          if (sc.grid) sc.grid.color = gridColor;
+          else sc.grid = { color: gridColor };
+          if (sc.title) sc.title.color = textColor;
+        });
+      }
+      if (c.options && c.options.plugins && c.options.plugins.legend && c.options.plugins.legend.labels) {
+        c.options.plugins.legend.labels.color = textColor;
+      }
+      if (c.options && c.options.plugins && c.options.plugins.tooltip) {
+        c.options.plugins.tooltip.backgroundColor = tipBg;
+      }
+      c.update('none');
+    });
+  }
+
+  function setTheme(theme) {
+    const finalTheme = theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', finalTheme);
+    try { localStorage.setItem('cbt_magalu_theme', finalTheme); } catch (e) {}
+
+    const isDark = finalTheme === 'dark';
+    const onCls = 'flex items-center justify-center gap-1.5 py-1.5 rounded-md text-xs font-semibold bg-[#0086ff] text-white shadow-sm transition';
+    const offCls = 'flex items-center justify-center gap-1.5 py-1.5 rounded-md text-xs font-semibold text-slate-500 hover:text-slate-900 transition';
+
+    const btnL = document.getElementById('themeBtn_light');
+    const btnD = document.getElementById('themeBtn_dark');
+    if (btnL) { btnL.className = isDark ? offCls : onCls; btnL.setAttribute('aria-pressed', String(!isDark)); }
+    if (btnD) { btnD.className = isDark ? onCls : offCls; btnD.setAttribute('aria-pressed', String(isDark)); }
+
+    const topIcon = document.getElementById('topbarThemeIcon');
+    if (topIcon) topIcon.textContent = isDark ? '☀' : '☾';
+
+    applyChartThemeDefaults(finalTheme);
+  }
+
+  function toggleTheme() {
+    const curr = document.documentElement.getAttribute('data-theme') || 'light';
+    setTheme(curr === 'dark' ? 'light' : 'dark');
+  }
+
+  function toggleSidebar() {
+    if (window.innerWidth < 1024) {
+      document.body.classList.toggle('sidebar-mobile-open');
+    } else {
+      document.body.classList.toggle('sidebar-collapsed');
+      try {
+        localStorage.setItem('cbt_magalu_sidebar', document.body.classList.contains('sidebar-collapsed') ? 'collapsed' : 'open');
+      } catch (e) {}
+    }
+    setTimeout(() => Object.values(charts).forEach(c => c && c.resize()), 260);
+  }
+
+  function initThemeAndSidebar() {
+    const initialTheme = document.documentElement.getAttribute('data-theme') || 'light';
+    setTheme(initialTheme);
+    try {
+      if (window.innerWidth >= 1024 && localStorage.getItem('cbt_magalu_sidebar') === 'collapsed') {
+        document.body.classList.add('sidebar-collapsed');
+      }
+    } catch (e) {}
+  }
+
+  // =========================================================================
+  // 2. FORMATADORES EM CACHE E UTILITÁRIOS DE SEGURANÇA / DOM
+  // =========================================================================
+  const NF_BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+  const NF_INT = new Intl.NumberFormat('pt-BR');
+  const NF_DEC_CACHE = new Map();
+  const DF_SAO_PAULO_ISO = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' });
+
+  const fmtBRL = (v) => NF_BRL.format(v || 0);
+  const fmtInt = (v) => NF_INT.format(Math.round(v || 0));
+  const fmtDec = (v, d = 1) => {
+    if (!NF_DEC_CACHE.has(d)) {
+      NF_DEC_CACHE.set(d, new Intl.NumberFormat('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d }));
+    }
+    return NF_DEC_CACHE.get(d).format(v || 0);
+  };
+  const fmtPct = (v, d = 1) => fmtDec(v, d) + '%';
+
+  const escJs = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+  const escHtml = (s) => String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  const csvCell = (v) => `"${String(v || '').replace(/"/g, '""')}"`;
+
+  function getTodaySaoPauloIso() {
+    return DF_SAO_PAULO_ISO.format(new Date());
+  }
+
+  function hexToRgba(hex, alpha) {
+    const h = (hex || '#64748b').replace('#', '');
+    const r = parseInt(h.substring(0, 2), 16) || 100;
+    const g = parseInt(h.substring(2, 4), 16) || 116;
+    const b = parseInt(h.substring(4, 6), 16) || 139;
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  // =========================================================================
+  // 3. HELPERS VISUAIS (SKU LINK, DELTA %, DIA PARCIAL D0, GLOSSÁRIO, CHARTS)
+  // =========================================================================
+  function renderSkuLink(sku) {
+    const clean = String(sku || '').trim();
+    if (!clean || clean === 'sem-sku' || clean === '-') {
+      return `<span class="text-slate-400 font-mono text-xs">${escHtml(clean || '-')}</span>`;
+    }
+    const url = `https://www.magazineluiza.com.br/busca/${encodeURIComponent(clean)}/`;
+    return `
+      <a href="${url}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()"
+         title="Abrir produto ${escHtml(clean)} no site do Magalu"
+         class="inline-flex items-center gap-1 font-mono text-xs font-semibold text-blue-600 hover:text-blue-800 hover:underline">
+        ${escHtml(clean)}<span aria-hidden="true" class="text-[10px] opacity-75">↗</span>
+      </a>
+    `;
+  }
+
+  function renderDeltaBadge(metricId, currVal, prevVal, opts = {}) {
+    const metricEl = document.getElementById(metricId);
+    if (!metricEl) return;
+
+    let badge = document.getElementById(metricId + '_delta');
+    if (!badge) {
+      badge = document.createElement('div');
+      badge.id = metricId + '_delta';
+      metricEl.insertAdjacentElement('afterend', badge);
+    }
+
+    if (!rawPayload || !rawPayload.prevAvailable || filterState.date) {
+      badge.className = 'hidden';
+      return;
+    }
+
+    const isPoints = Boolean(opts.isPoints);
+    const invertColor = Boolean(opts.invert);
+    const daysLabel = rawPayload.comparisonDays ? `${rawPayload.comparisonDays}d ant.` : 'per. ant.';
+
+    if (prevVal === null || prevVal === undefined || (!isPoints && prevVal <= 0.0001) || (isPoints && prevVal === 0 && currVal === 0)) {
+      badge.className = 'mt-1';
+      badge.innerHTML = `<span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-400">s/ base ${daysLabel}</span>`;
+      return;
+    }
+
+    const rawDiff = isPoints ? (currVal - prevVal) : (((currVal - prevVal) / prevVal) * 100);
+    const absDiff = Math.abs(rawDiff);
+    const sign = rawDiff > 0.04 ? '+' : (rawDiff < -0.04 ? '-' : '');
+    const arrow = rawDiff > 0.04 ? '▲' : (rawDiff < -0.04 ? '▼' : '•');
+    const unit = isPoints ? ' p.p.' : '%';
+
+    let colorCls = 'bg-slate-100 text-slate-600';
+    if (absDiff > 0.05) {
+      const isGood = invertColor ? (rawDiff < 0) : (rawDiff > 0);
+      colorCls = isGood
+        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
+        : 'bg-rose-50 text-rose-700 border border-rose-200/80';
+    }
+
+    badge.className = 'mt-1';
+    badge.innerHTML = `
+      <span title="Período anterior (${rawPayload.prevStartDate} a ${rawPayload.prevEndDate})"
+            class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${colorCls}">
+        ${arrow} ${sign}${fmtDec(absDiff, 1)}${unit} <span class="font-normal opacity-75">vs. ${daysLabel}</span>
+      </span>
+    `;
+  }
+
+  const PMT_IDX = Object.freeze({
+    DATE: 0, SELLER: 1, CAMPAIGN: 2, ORDERS: 3, SESSIONS: 4,
+    PROC_GMV: 5, CAPT_GMV: 6, REBATE: 7, TR_BRUTO_BRL: 8, TR_LIQ_BRL: 9,
+    CHANNEL: 10, AGRUP_CANAL: 11
+  });
+
+  function shiftIsoCore(isoDate, deltaDays) {
+    const ms = new Date(isoDate + 'T12:00:00Z').getTime();
+    return new Date(ms + deltaDays * 86400000).toISOString().slice(0, 10);
+  }
+
+  function toPmtBucketKey(isoDate) {
+    const gran = rawPayload?.granularity || 'DAY';
+    if (gran === 'MONTH') return isoDate.slice(0, 7);
+    if (gran === 'WEEK') {
+      const dt = new Date(isoDate + 'T12:00:00Z');
+      const dow = dt.getUTCDay();
+      const diffToMon = dow === 0 ? -6 : (1 - dow);
+      return new Date(dt.getTime() + diffToMon * 86400000).toISOString().slice(0, 10);
+    }
+    return isoDate;
+  }
+
+  /**
+   * Verifica se os filtros ativos são 100% compatíveis com as dimensões do PMT
+   * (Seller + Macrocanal + Data). Filtros sem abertura no PMT bloqueiam a comparação de modo uniforme nas 3 abas.
+   */
+  function isPmtFilterCompatible(f, opts = {}) {
+    if (!f) return true;
+    const allowStep = Boolean(opts.ignoreStep);
+    return (
+      !f.uf &&
+      !f.subChannel &&
+      !f.category &&
+      !f.acqChannel &&
+      !f.device &&
+      (allowStep || f.step === 'ALL')
+    );
+  }
+
+  /**
+   * Resolve a janela oficial de comparação contra meta:
+   * - Em visão diária sem filtro de dia único, encerra em D-1 (exclui hoje parcial)
+   * - Faz interseção exata com as datas existentes na base PMT (evita distorção em 6M/1A)
+   */
+  function resolvePmtClosedRange(opts = {}) {
+    const todayIso = rawPayload?.todayDate || getTodaySaoPauloIso();
+    const yesterdayIso = shiftIsoCore(todayIso, -1);
+    const gran = rawPayload?.granularity || 'DAY';
+    const rawStart = opts.startDate || rawPayload?.startDate || '';
+    const rawEnd = opts.endDate || rawPayload?.endDate || '';
+    const excludeToday = opts.excludeToday !== false && gran === 'DAY' && !opts.allowToday;
+
+    let endD = rawEnd;
+    if (excludeToday && endD >= todayIso && yesterdayIso >= rawStart) {
+      endD = yesterdayIso;
+    }
+
+    const cube = rawPayload?.targetPmtCube || [];
+    let minCubeDate = '';
+    let maxCubeDate = '';
+    for (let i = 0; i < cube.length; i++) {
+      const d = cube[i][PMT_IDX.DATE];
+      if (!minCubeDate || d < minCubeDate) minCubeDate = d;
+      if (!maxCubeDate || d > maxCubeDate) maxCubeDate = d;
+    }
+
+    const effStart = (minCubeDate && rawStart && rawStart < minCubeDate) ? minCubeDate : rawStart;
+    const effEnd = (maxCubeDate && endD && endD > maxCubeDate) ? maxCubeDate : endD;
+    const isTruncatedByPmt = Boolean(minCubeDate && rawStart && rawStart < minCubeDate);
+
+    return {
+      todayIso,
+      yesterdayIso,
+      rawStart,
+      rawEnd,
+      startDate: effStart,
+      endDate: effEnd,
+      excludeToday: Boolean(excludeToday && rawEnd >= todayIso && yesterdayIso >= rawStart),
+      isTruncatedByPmt,
+      minCubeDate,
+      maxCubeDate
+    };
+  }
+
+  function fmtBrDayMonth(isoDate) {
+    if (!isoDate || isoDate.length < 10) return isoDate || '-';
+    return `${isoDate.slice(8, 10)}/${isoDate.slice(5, 7)}`;
+  }
+
+  function aggregatePmtSlice(f, opts = {}) {
+    const cube = rawPayload?.targetPmtCube || [];
+    const range = resolvePmtClosedRange(opts);
+    const startD = opts.exactStartDate || range.startDate;
+    const endD = opts.exactEndDate || range.endDate;
+    const ignoreDateFilter = Boolean(opts.ignoreDateFilter);
+    const ignoreChannelFilter = Boolean(opts.ignoreChannelFilter);
+    const forceProc = Boolean(opts.forceProc);
+    const isProc = forceProc || (orderViewMode === 'PROC');
+
+    let procGmv = 0, captGmv = 0, orders = 0, sessions = 0;
+    let rebate = 0, trBrutoBrl = 0, trLiqBrl = 0;
+    const byDate = {};
+    const byBucket = {};
+    const bySeller = {};
+    const byChannel = {};
+    const byCampaign = {};
+    const coveredDates = new Set();
+    const coveredBuckets = new Set();
+
+    const ensureObj = (map, k) => {
+      if (!map[k]) {
+        map[k] = { procGmv: 0, captGmv: 0, gmv: 0, orders: 0, sessions: 0, rebate: 0, trBrutoBrl: 0, trLiqBrl: 0, dates: new Set() };
+      }
+      return map[k];
+    };
+
+    for (let i = 0; i < cube.length; i++) {
+      const r = cube[i];
+      const d = r[PMT_IDX.DATE];
+      if (startD && d < startD) continue;
+      if (endD && d > endD) continue;
+
+      const seller = r[PMT_IDX.SELLER];
+      const campaign = r[PMT_IDX.CAMPAIGN] || 'Dia Regular';
+      const macroCh = r[PMT_IDX.CHANNEL] || 'Outros';
+      const bucket = toPmtBucketKey(d);
+
+      const matchSeller = (f.seller === 'ALL' || seller === f.seller);
+      const matchChannel = (ignoreChannelFilter || !f.salesChannel || macroCh === f.salesChannel);
+      const matchBucket = (ignoreDateFilter || !f.date || bucket === f.date);
+
+      const pGmv = r[PMT_IDX.PROC_GMV] || 0;
+      const cGmv = r[PMT_IDX.CAPT_GMV] || 0;
+      const effGmv = isProc ? pGmv : cGmv;
+      const ord = r[PMT_IDX.ORDERS] || 0;
+      const sess = r[PMT_IDX.SESSIONS] || 0;
+      const reb = r[PMT_IDX.REBATE] || 0;
+      const trB = r[PMT_IDX.TR_BRUTO_BRL] || 0;
+      const trL = r[PMT_IDX.TR_LIQ_BRL] || 0;
+
+      if (matchBucket && matchChannel) {
+        const sObj = ensureObj(bySeller, seller);
+        sObj.procGmv += pGmv;
+        sObj.captGmv += cGmv;
+        sObj.gmv += effGmv;
+        sObj.orders += ord;
+        sObj.sessions += sess;
+        sObj.rebate += reb;
+        sObj.trBrutoBrl += trB;
+        sObj.trLiqBrl += trL;
+        sObj.dates.add(d);
+      }
+
+      if (matchSeller && matchBucket) {
+        const chObj = ensureObj(byChannel, macroCh);
+        chObj.procGmv += pGmv;
+        chObj.captGmv += cGmv;
+        chObj.gmv += effGmv;
+        chObj.orders += ord;
+        chObj.sessions += sess;
+        chObj.rebate += reb;
+        chObj.trBrutoBrl += trB;
+        chObj.trLiqBrl += trL;
+        chObj.dates.add(d);
+      }
+
+      if (matchSeller && matchChannel) {
+        const dObj = ensureObj(byDate, d);
+        dObj.procGmv += pGmv;
+        dObj.captGmv += cGmv;
+        dObj.gmv += effGmv;
+        dObj.orders += ord;
+        dObj.sessions += sess;
+        dObj.rebate += reb;
+        dObj.trBrutoBrl += trB;
+        dObj.trLiqBrl += trL;
+        dObj.campaign = campaign;
+
+        const bObj = ensureObj(byBucket, bucket);
+        bObj.procGmv += pGmv;
+        bObj.captGmv += cGmv;
+        bObj.gmv += effGmv;
+        bObj.orders += ord;
+        bObj.sessions += sess;
+        bObj.rebate += reb;
+        bObj.trBrutoBrl += trB;
+        bObj.trLiqBrl += trL;
+        bObj.dates.add(d);
+
+        if (matchBucket) {
+          coveredDates.add(d);
+          coveredBuckets.add(bucket);
+          procGmv += pGmv;
+          captGmv += cGmv;
+          orders += ord;
+          sessions += sess;
+          rebate += reb;
+          trBrutoBrl += trB;
+          trLiqBrl += trL;
+
+          const cObj = ensureObj(byCampaign, campaign);
+          cObj.procGmv += pGmv;
+          cObj.captGmv += cGmv;
+          cObj.gmv += effGmv;
+          cObj.orders += ord;
+          cObj.sessions += sess;
+          cObj.rebate += reb;
+          cObj.trBrutoBrl += trB;
+          cObj.trLiqBrl += trL;
+          cObj.dates.add(d);
+        }
+      }
+    }
+
+    const finalizeRates = (obj) => {
+      obj.trBrutoPct = obj.procGmv > 0 ? (obj.trBrutoBrl / obj.procGmv) * 100 : 0;
+      obj.trLiqPct = obj.procGmv > 0 ? (obj.trLiqBrl / obj.procGmv) * 100 : 0;
+      obj.daysCount = obj.dates ? obj.dates.size : 0;
+    };
+    Object.values(bySeller).forEach(finalizeRates);
+    Object.values(byChannel).forEach(finalizeRates);
+    Object.values(byCampaign).forEach(finalizeRates);
+
+    return {
+      hasData: cube.length > 0 && coveredDates.size > 0,
+      range: { ...range, startDate: startD, endDate: endD },
+      coveredDates,
+      coveredBuckets,
+      kpis: {
+        procGmv,
+        captGmv,
+        gmv: isProc ? procGmv : captGmv,
+        orders,
+        sessions,
+        rebate,
+        trBrutoBrl,
+        trLiqBrl,
+        trBrutoPct: procGmv > 0 ? (trBrutoBrl / procGmv) * 100 : 0,
+        trLiqPct: procGmv > 0 ? (trLiqBrl / procGmv) * 100 : 0,
+        convPct: sessions > 0 ? (orders / sessions) * 100 : 0,
+        ticket: orders > 0 ? ((isProc ? procGmv : captGmv) / orders) : 0
+      },
+      byDate,
+      byBucket,
+      bySeller,
+      byChannel,
+      byCampaign
+    };
+  }
+
+  /**
+   * Motor Único de Conciliação Realizado vs. Meta PMT:
+   * Garante 100% de paridade entre Forecast (Aba 1), Vendas (Aba 2) e Contribuição (Aba 8).
+   * Regra: dias fechados até D-1, interseção exata de datas cobertas pelo PMT, líquido de cancelados.
+   */
+  function computeUnifiedActualsForPmt(f, pmtAgg, opts = {}) {
+    const forceProc = Boolean(opts.forceProc);
+    const isProc = forceProc || (orderViewMode === 'PROC');
+    const cube = isProc ? (rawPayload?.ordersProcCube || []) : (rawPayload?.ordersCube || []);
+    const tCube = rawPayload?.trafficCube || [];
+    const pfCube = rawPayload?.profitFxCube || [];
+    const prCube = rawPayload?.promoCube || [];
+    const gran = rawPayload?.granularity || 'DAY';
+    const validBuckets = pmtAgg ? pmtAgg.coveredBuckets : new Set();
+
+    let gmv = 0, orders = 0, sessions = 0, commBrl = 0, rebateBrl = 0, profitGmvBrl = 0;
+    const bySeller = {};
+    const byChannel = {};
+    const byBucket = {};
+
+    const ensure = (map, k) => {
+      if (!map[k]) map[k] = { gmv: 0, orders: 0, sessions: 0, commBrl: 0, rebateBrl: 0, profitGmvBrl: 0 };
+      return map[k];
+    };
+
+    const isBucketValid = (b) => {
+      if (!pmtAgg || !pmtAgg.hasData) return false;
+      if (f.date && b !== f.date) return false;
+      if (gran === 'DAY' && pmtAgg.range.excludeToday && b >= pmtAgg.range.todayIso) return false;
+      return validBuckets.has(b);
+    };
+
+    for (let i = 0; i < cube.length; i++) {
+      const r = cube[i];
+      const b = r[0];
+      if (!isBucketValid(b)) continue;
+      const step = r[2];
+      // Base oficial de meta: líquido de cancelados no regime processado
+      if (isProc && step === 'Cancelado') continue;
+      if (f.uf && r[3] !== f.uf) continue;
+      const macroCh = r[4] || 'Outros';
+      const seller = r[1];
+      const ord = r[5] || 0;
+      const rowGmv = r[7] || 0;
+
+      if (!f.salesChannel || macroCh === f.salesChannel) {
+        ensure(bySeller, seller).gmv += rowGmv;
+        ensure(bySeller, seller).orders += ord;
+      }
+      if (f.seller === 'ALL' || seller === f.seller) {
+        ensure(byChannel, macroCh).gmv += rowGmv;
+        ensure(byChannel, macroCh).orders += ord;
+        if (!f.salesChannel || macroCh === f.salesChannel) {
+          gmv += rowGmv;
+          orders += ord;
+          ensure(byBucket, b).gmv += rowGmv;
+          ensure(byBucket, b).orders += ord;
+        }
+      }
+    }
+
+    for (let i = 0; i < tCube.length; i++) {
+      const r = tCube[i];
+      const b = r[0];
+      if (!isBucketValid(b)) continue;
+      const seller = r[1];
+      const sess = r[4] || 0;
+      ensure(bySeller, seller).sessions += sess;
+      if (f.seller === 'ALL' || seller === f.seller) {
+        sessions += sess;
+        ensure(byBucket, b).sessions += sess;
+      }
+    }
+
+    for (let i = 0; i < pfCube.length; i++) {
+      const r = pfCube[i];
+      const b = r[0];
+      if (!isBucketValid(b)) continue;
+      if (r[2] !== 'Ativo') continue;
+      const seller = r[1];
+      const macroCh = r[4] || 'Outros';
+      const rowGmv = r[8] || 0;
+      const rowComm = r[9] || 0;
+
+      if (!f.salesChannel || macroCh === f.salesChannel) {
+        ensure(bySeller, seller).commBrl += rowComm;
+        ensure(bySeller, seller).profitGmvBrl += rowGmv;
+      }
+      if ((f.seller === 'ALL' || seller === f.seller) && (!f.salesChannel || macroCh === f.salesChannel)) {
+        commBrl += rowComm;
+        profitGmvBrl += rowGmv;
+        ensure(byBucket, b).commBrl += rowComm;
+      }
+    }
+
+    for (let i = 0; i < prCube.length; i++) {
+      const r = prCube[i];
+      const b = r[0];
+      if (!isBucketValid(b)) continue;
+      if (r[7] !== 'Ativo') continue;
+      const seller = r[1];
+      const macroCh = r[6] || 'Outros';
+      const reb = r[12] || 0;
+
+      if (!f.salesChannel || macroCh === f.salesChannel) {
+        ensure(bySeller, seller).rebateBrl += reb;
+      }
+      if ((f.seller === 'ALL' || seller === f.seller) && (!f.salesChannel || macroCh === f.salesChannel)) {
+        rebateBrl += reb;
+        ensure(byBucket, b).rebateBrl += reb;
+      }
+    }
+
+    const contribBrl = commBrl - rebateBrl;
+    const trBaseGmv = profitGmvBrl > 0 ? profitGmvBrl : gmv;
+
+    return {
+      gmv,
+      orders,
+      sessions,
+      convPct: sessions > 0 ? (orders / sessions) * 100 : 0,
+      ticket: orders > 0 ? (gmv / orders) : 0,
+      commBrl,
+      rebateBrl,
+      contribBrl,
+      trGrossPct: trBaseGmv > 0 ? (commBrl / trBaseGmv) * 100 : 0,
+      trNetPct: trBaseGmv > 0 ? (contribBrl / trBaseGmv) * 100 : 0,
+      bySeller,
+      byChannel,
+      byBucket
+    };
+  }
+
+  function renderTargetBadge(metricId, actualVal, targetVal, opts = {}) {
+    const metricEl = document.getElementById(metricId);
+    if (!metricEl) return;
+
+    const anchorEl = document.getElementById(metricId + '_delta') || metricEl;
+    let badge = document.getElementById(metricId + '_target');
+    if (!badge) {
+      badge = document.createElement('div');
+      badge.id = metricId + '_target';
+      anchorEl.insertAdjacentElement('afterend', badge);
+    }
+
+    if (opts.hide || !targetVal || targetVal <= 0.01) {
+      badge.className = 'hidden';
+      return;
+    }
+
+    const pct = (actualVal / targetVal) * 100;
+    const inv = Boolean(opts.invert);
+    const label = opts.label || 'Meta';
+    const fmt = opts.formatter || fmtBRL;
+    const tipExtra = opts.tooltip ? ` | ${opts.tooltip}` : '';
+
+    let cls = 'bg-slate-100 text-slate-600 border border-slate-200';
+    if (inv) {
+      cls = pct <= 100
+        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
+        : (pct <= 115 ? 'bg-amber-50 text-amber-700 border border-amber-200/80' : 'bg-rose-50 text-rose-700 border border-rose-200/80');
+    } else {
+      cls = pct >= 100
+        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
+        : (pct >= 85 ? 'bg-amber-50 text-amber-700 border border-amber-200/80' : 'bg-rose-50 text-rose-700 border border-rose-200/80');
+    }
+
+    badge.className = 'mt-1';
+    badge.innerHTML = `
+      <span title="Realizado conciliado: ${fmt(actualVal)} vs. ${escHtml(label)}: ${fmt(targetVal)}${escHtml(tipExtra)}"
+            class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${cls}">
+        🎯 ${fmtPct(pct, 1)} <span class="font-normal opacity-80">vs. ${escHtml(label)} (${fmt(targetVal)})</span>
+      </span>
+    `;
+  }
+
+  function isPartialBucket(bucketStr) {
+    return Boolean(rawPayload && bucketStr && rawPayload.granularity === 'DAY' && bucketStr === rawPayload.todayDate);
+  }
+
+  function formatSeriesLabels(dates) {
+    return dates.map(d => isPartialBucket(d) ? `${d} (parcial*)` : d);
+  }
+
+  function buildPartialLineSegment(dates) {
+    return {
+      borderDash: (ctx) => {
+        const idx = ctx.p1DataIndex;
+        return (idx !== undefined && isPartialBucket(dates[idx])) ? [5, 5] : undefined;
+      }
+    };
+  }
+
+  function partialTooltipFooter(tooltipItems, dates) {
+    if (!tooltipItems || !tooltipItems.length) return '';
+    const rawDate = dates[tooltipItems[0].dataIndex];
+    if (isPartialBucket(rawDate)) {
+      const up = rawPayload.lastBatchUpdate ? ` (${rawPayload.lastBatchUpdate})` : '';
+      return `⚠ Dia em andamento - parcial até a última carga${up}`;
+    }
+    return '';
+  }
+
+  function attachGlossaryTooltips() {
+    Object.entries(KPI_GLOSSARY).forEach(([metricId, tipText]) => {
+      const valEl = document.getElementById(metricId);
+      const card = valEl ? valEl.closest('.kpi-card') : null;
+      const titleEl = card ? card.querySelector('p') : null;
+      if (titleEl && !titleEl.querySelector('.info-tip')) {
+        const tip = document.createElement('span');
+        tip.className = 'info-tip';
+        tip.setAttribute('data-tip', tipText);
+        tip.setAttribute('aria-label', tipText);
+        tip.textContent = 'i';
+        tip.onclick = (e) => e.stopPropagation();
+        titleEl.appendChild(tip);
+      }
+    });
+  }
+
+  function getActiveOrdersCube() {
+    if (!rawPayload) return [];
+    return orderViewMode === 'PROC' ? (rawPayload.ordersProcCube || []) : (rawPayload.ordersCube || []);
+  }
+
+  function getActivePrevOrdersCube() {
+    if (!rawPayload) return [];
+    return orderViewMode === 'PROC' ? (rawPayload.prevOrdersProcCube || []) : (rawPayload.prevOrdersCube || []);
+  }
+
+  function animateMetric(id, targetValue, formatter, suffix = '') {
+    const el = document.getElementById(id);
+    if (!el) return;
+
+    if (el._rafId) cancelAnimationFrame(el._rafId);
+
+    const startValue = parseFloat(el.dataset.val || '0') || 0;
+    el.dataset.val = targetValue;
+
+    if (Math.abs(targetValue - startValue) < 0.005) {
+      el.textContent = formatter(targetValue) + suffix;
+      return;
+    }
+
+    const duration = 500;
+    const startTime = performance.now();
+    function tick(now) {
+      const progress = Math.min((now - startTime) / duration, 1);
+      const eased = 1 - Math.pow(1 - progress, 4);
+      el.textContent = formatter(startValue + (targetValue - startValue) * eased) + suffix;
+      if (progress < 1) {
+        el._rafId = requestAnimationFrame(tick);
+      } else {
+        el._rafId = null;
+      }
+    }
+    el._rafId = requestAnimationFrame(tick);
+  }
+
+  function applyCleanChartStyle_(config) {
+    if (!config) return;
+    const isDark = (document.documentElement.getAttribute('data-theme') || 'light') === 'dark';
+    const textColor = isDark ? '#94a3b8' : '#64748b';
+    const gridColor = isDark ? 'rgba(148, 163, 184, 0.11)' : 'rgba(148, 163, 184, 0.16)';
+    config.options = config.options || {};
+    const type = config.type || 'bar';
+    if (type !== 'doughnut' && type !== 'pie') {
+      config.options.scales = config.options.scales || {};
+      const isHorizontal = config.options.indexAxis === 'y';
+      if (!config.options.scales.x) config.options.scales.x = {};
+      if (!config.options.scales.y && !config.options.scales.yVal && !config.options.scales.yUsd) config.options.scales.y = {};
+      Object.entries(config.options.scales).forEach(([axisId, sc]) => {
+        if (!sc) return;
+        sc.ticks = Object.assign({ color: textColor }, sc.ticks || {});
+        if (sc.title) sc.title.color = textColor;
+        const hideGrid = (axisId === 'x' && !isHorizontal) || (axisId === 'y' && isHorizontal);
+        if (!sc.grid) sc.grid = {};
+        if (hideGrid && sc.grid.display === undefined) sc.grid.display = false;
+        sc.grid.color = gridColor;
+        sc.border = Object.assign({ display: false }, sc.border || {});
+      });
+    }
+  }
+
+  function syncChart(key, canvasId, config) {
+    applyCleanChartStyle_(config);
+    const existing = charts[key];
+    if (!existing) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      charts[key] = new Chart(ctx, config);
+      return;
+    }
+    existing.data.labels = config.data.labels;
+    if (existing.data.datasets.length !== config.data.datasets.length) {
+      existing.data.datasets = config.data.datasets;
+    } else {
+      config.data.datasets.forEach((ds, idx) => Object.assign(existing.data.datasets[idx], ds));
+    }
+    if (config.options) {
+      if (config.options.onClick) existing.options.onClick = config.options.onClick;
+      if (config.options.scales) existing.options.scales = config.options.scales;
+      if (config.options.plugins && config.options.plugins.tooltip) {
+        existing.options.plugins.tooltip = Object.assign({}, Chart.defaults.plugins.tooltip, config.options.plugins.tooltip);
+      }
+    }
+    existing.update();
+  }
+
+  // =========================================================================
+  // 4. INICIALIZAÇÃO, NAVEGAÇÃO DE ABAS (LAZY RENDER) E FILTROS CRUZADOS
+  // =========================================================================
+  window.addEventListener('DOMContentLoaded', () => {
+    try {
+      initThemeAndSidebar();
+      attachGlossaryTooltips();
+      setDatesByDays(30);
+
+      const startDate = document.getElementById('startDate').value;
+      const endDate = document.getElementById('endDate').value;
+      if (window.__INITIAL_PAYLOAD__ && typeof window.__INITIAL_PAYLOAD__ === 'object') {
+        const initKey = `${startDate}|${endDate}`;
+        sessionPayloadCache.set(initKey, window.__INITIAL_PAYLOAD__);
+        onDataSuccess(window.__INITIAL_PAYLOAD__);
+      } else {
+        loadData();
+      }
+    } catch (err) {
+      onDataError(err);
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') clearAllCrossFilters();
+  });
+
+  function setDatesByDays(days) {
+    const todayIso = getTodaySaoPauloIso();
+    const anchorMs = new Date(todayIso + 'T12:00:00Z').getTime();
+    const pastIso = new Date(anchorMs - days * 86400000).toISOString().slice(0, 10);
+
+    document.getElementById('endDate').value = todayIso;
+    document.getElementById('startDate').value = pastIso;
+
+    document.querySelectorAll('.preset-btn').forEach(btn => {
+      const active = Number(btn.dataset.preset) === days;
+      btn.className = active ? CLS_PRESET_ACTIVE : CLS_PRESET_INACTIVE;
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  function applyDatePreset(days) {
+    setDatesByDays(days);
+    loadData();
+  }
+
+  function applyMtdPreset() {
+    const todayIso = getTodaySaoPauloIso();
+    const monthStartIso = `${todayIso.slice(0, 7)}-01`;
+    document.getElementById('startDate').value = monthStartIso;
+    document.getElementById('endDate').value = todayIso;
+
+    document.querySelectorAll('.preset-btn').forEach(btn => {
+      const active = btn.dataset.preset === 'MTD';
+      btn.className = active ? CLS_PRESET_ACTIVE : CLS_PRESET_INACTIVE;
+      btn.setAttribute('aria-pressed', String(active));
+    });
+    loadData();
+  }
+
+  function renderTabById(tab) {
+    if (!rawPayload) return;
+    if (tab === 'intraday') {
+      if (typeof renderIntradayTab === 'function') renderIntradayTab();
+    } else if (tab === 'cbt') {
+      if (typeof renderCbtDiagnosticTab === 'function') renderCbtDiagnosticTab();
+    } else if (tab === 'sales') {
+      renderSalesAndTraffic();
+      renderApoloSalesSection();
+    } else if (tab === 'traffic') {
+      renderSalesAndTraffic();
+    } else if (tab === 'catalog') {
+      renderCatalogTab();
+    } else if (tab === 'sla') {
+      renderSlaTab();
+    } else if (tab === 'cancel') {
+      renderCancelTab();
+    } else if (tab === 'promo') {
+      renderPromoTab();
+    } else if (tab === 'profit') {
+      if (typeof renderProfitTab === 'function') renderProfitTab();
+    }
+    dirtyTabs.delete(tab);
+  }
+
+  function switchTab(tab) {
+    activeTab = tab;
+    TAB_IDS.forEach(t => {
+      const isSelected = t === tab;
+      const panel = document.getElementById('tab_' + t);
+      if (panel) {
+        panel.classList.toggle('hidden', !isSelected);
+        if (isSelected) {
+          panel.classList.remove('animate-enter');
+          void panel.offsetWidth;
+          panel.classList.add('animate-enter');
+        }
+      }
+      const btn = document.getElementById('tabBtn_' + t);
+      if (btn) {
+        btn.className = isSelected ? CLS_TAB_ACTIVE : CLS_TAB_INACTIVE;
+        btn.setAttribute('aria-selected', String(isSelected));
+      }
+    });
+    const histBlock = document.getElementById('sidebarHistoryBlock');
+    const intraHint = document.getElementById('sidebarIntradayHint');
+    if (histBlock && intraHint) {
+      const isIntra = tab === 'intraday';
+      intraHint.classList.toggle('hidden', !isIntra);
+      histBlock.classList.toggle('opacity-70', isIntra);
+    }
+    if (window.innerWidth < 1024) {
+      document.body.classList.remove('sidebar-mobile-open');
+    }
+    if (dirtyTabs.has(tab)) {
+      renderTabById(tab);
+    }
+    requestAnimationFrame(() => Object.values(charts).forEach(c => c && c.resize()));
+  }
+
+  function sortTable(table, key) {
+    if (sortConfig[table].key === key) {
+      sortConfig[table].dir = sortConfig[table].dir === 'desc' ? 'asc' : 'desc';
+    } else {
+      sortConfig[table].key = key;
+      sortConfig[table].dir = 'desc';
+    }
+    renderAll();
+  }
+
+  function toggleFilter(key, value) {
+    if (key === 'seller' || key === 'step' || key === 'stockHealth') {
+      filterState[key] = (filterState[key] === value) ? 'ALL' : value;
+    } else {
+      const isClearing = (filterState[key] === value);
+      filterState[key] = isClearing ? null : value;
+      if (key === 'salesChannel' && isClearing) filterState.subChannel = null;
+    }
+    if (key === 'seller') document.getElementById('sellerFilter').value = filterState.seller;
+    updateHeaderAndChips();
+    renderAll();
+  }
+
+  function setFilter(key, value) {
+    filterState[key] = value;
+    if (key === 'salesChannel' && !value) filterState.subChannel = null;
+    if (key === 'seller') document.getElementById('sellerFilter').value = value;
+    updateHeaderAndChips();
+    renderAll();
+  }
+
+  function clearAllCrossFilters() {
+    Object.assign(filterState, DEFAULT_FILTER_STATE);
+
+    SEARCH_INPUT_IDS.forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+
+    document.getElementById('sellerFilter').value = 'ALL';
+    updateHeaderAndChips();
+    renderAll();
+  }
+
+  function updateHeaderAndChips() {
+    if (!rawPayload) return;
+    const sellers = rawPayload.availableSellers || [];
+
+    if (filterState.seller === 'ALL') {
+      document.getElementById('sellerTitle').textContent =
+        `${rawPayload.groupName || 'Central Cross Border - Magalu'} (${sellers.length} lojas)`;
+    } else {
+      const found = sellers.find(s => s.id === filterState.seller);
+      document.getElementById('sellerTitle').textContent =
+        found && found.name !== found.id ? `${found.name} (${found.id})` : filterState.seller;
+    }
+
+    const healthLabels = { LOW_AVAIL: 'Disp. < 80%', VISITED: 'Com Visitas (30d)' };
+    const labelsMap = {
+      seller: ['Loja', filterState.seller !== 'ALL' ? filterState.seller : null],
+      step: ['Etapa', filterState.step !== 'ALL' ? filterState.step : null],
+      date: ['Período', filterState.date],
+      uf: ['UF', filterState.uf],
+      salesChannel: ['Canal Parceiro', filterState.salesChannel],
+      subChannel: ['Subcanal', filterState.subChannel],
+      acqChannel: ['Mídia GA4', filterState.acqChannel],
+      device: ['Dispositivo', filterState.device],
+      category: ['Categoria', filterState.category],
+      stockHealth: ['Portfólio', filterState.stockHealth !== 'ALL' ? (healthLabels[filterState.stockHealth] || filterState.stockHealth) : null],
+      slaBucket: ['Faixa SLA', filterState.slaBucket],
+      cancelStage: ['Estágio Reembolso', filterState.cancelStage],
+      cancelReason: ['Motivo Giba', filterState.cancelReason],
+      promoType: ['Mecânica Promo', filterState.promoType],
+      promoCampaign: ['Campanha', filterState.promoCampaign]
+    };
+
+    const chips = [];
+    Object.entries(labelsMap).forEach(([key, [title, val]]) => {
+      if (val) {
+        const resetVal = (key === 'seller' || key === 'step' || key === 'stockHealth') ? 'ALL' : null;
+        const resetArg = resetVal === null ? 'null' : `'${escJs(resetVal)}'`;
+        chips.push(`
+          <span class="filter-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+            <span class="text-blue-400 font-normal">${escHtml(title)}:</span> ${escHtml(val)}
+            <button type="button" aria-label="Remover filtro ${escHtml(title)}" onclick="setFilter('${key}', ${resetArg})" class="hover:bg-blue-200/70 rounded-full w-4 h-4 inline-flex items-center justify-center text-blue-700 font-bold">×</button>
+          </span>
+        `);
+      }
+    });
+
+    const bar = document.getElementById('activeFiltersBar');
+    const container = document.getElementById('filterChipsContainer');
+    if (chips.length > 0) {
+      container.innerHTML = chips.join('');
+      bar.classList.remove('hidden');
+    } else {
+      bar.classList.add('hidden');
+    }
+  }
+
+  // =========================================================================
+  // 5. CARREGAMENTO DE DADOS (CACHE LOCAL + APPS SCRIPT) E RENDERIZAÇÃO
+  // =========================================================================
+  function setLoadingState(isLoading) {
+    const loadingBox = document.getElementById('loadingBox');
+    const contentBox = document.getElementById('dashboardContent');
+    const btnRefresh = document.getElementById('btnRefresh');
+
+    if (loadingBox) {
+      loadingBox.classList.toggle('hidden', !isLoading);
+      loadingBox.setAttribute('aria-busy', String(isLoading));
+    }
+    if (contentBox) contentBox.classList.toggle('hidden', isLoading);
+    if (btnRefresh) btnRefresh.disabled = isLoading;
+  }
+
+  const LOCAL_CACHE_PREFIX = 'cbt_v6_gz_';
+  const LOCAL_CACHE_MAX_AGE_MS = 45 * 60 * 1000;
+
+  async function decodeGzipBase64Payload_(b64) {
+    const binStr = atob(b64);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) {
+      bytes[i] = binStr.charCodeAt(i);
+    }
+    const ds = new DecompressionStream('gzip');
+    const stream = new Blob([bytes]).stream().pipeThrough(ds);
+    const jsonText = await new Response(stream).text();
+    return JSON.parse(jsonText);
+  }
+
+  function readLocalGzipSnapshot_(cacheKey) {
+    try {
+      const raw = localStorage.getItem(LOCAL_CACHE_PREFIX + cacheKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return (parsed && parsed.gzBase64 && parsed.ts) ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function writeLocalGzipSnapshot_(cacheKey, gzBase64) {
+    if (!gzBase64) return;
+    try {
+      Object.keys(localStorage).forEach(k => {
+        if ((k.startsWith('cbt_v5_snap_') || k.startsWith(LOCAL_CACHE_PREFIX)) && k !== LOCAL_CACHE_PREFIX + cacheKey) {
+          localStorage.removeItem(k);
+        }
+      });
+      localStorage.setItem(LOCAL_CACHE_PREFIX + cacheKey, JSON.stringify({ ts: Date.now(), gzBase64 }));
+    } catch (e) {}
+  }
+
+  async function loadData(forceRemote) {
+    const startDate = document.getElementById('startDate').value;
+    const endDate = document.getElementById('endDate').value;
+    const cacheKey = `${startDate}|${endDate}`;
+
+    if (!forceRemote && sessionPayloadCache.has(cacheKey)) {
+      onDataSuccess(sessionPayloadCache.get(cacheKey));
+      return;
+    }
+
+    document.getElementById('errorBox').classList.add('hidden');
+
+    let renderedFromLocal = false;
+    if (!forceRemote) {
+      const snap = readLocalGzipSnapshot_(cacheKey);
+      if (snap && snap.gzBase64) {
+        try {
+          const localPayload = await decodeGzipBase64Payload_(snap.gzBase64);
+          sessionPayloadCache.set(cacheKey, localPayload);
+          onDataSuccess(localPayload);
+          renderedFromLocal = true;
+          if ((Date.now() - snap.ts) < LOCAL_CACHE_MAX_AGE_MS) {
+            return;
+          }
+        } catch (e) {}
+      }
+    }
+
+    if (!renderedFromLocal) {
+      setLoadingState(true);
+      const sub = document.getElementById('periodSubtitle');
+      if (sub) sub.textContent = `Sincronizando dados (${startDate} até ${endDate})...`;
+    }
+
+    google.script.run
+      .withSuccessHandler(async (res) => {
+        try {
+          if (!res || (!res.gzBase64 && !res.startDate)) {
+            throw new Error('Resposta vazia do servidor. Verifique a implantação ativa do Web App.');
+          }
+          const payload = res.gzBase64
+            ? await decodeGzipBase64Payload_(res.gzBase64)
+            : res;
+
+          sessionPayloadCache.set(cacheKey, payload);
+          if (res.gzBase64) writeLocalGzipSnapshot_(cacheKey, res.gzBase64);
+          onDataSuccess(payload);
+        } catch (err) {
+          if (!renderedFromLocal) onDataError(err);
+        }
+      })
+      .withFailureHandler((err) => {
+        if (!renderedFromLocal) onDataError(err);
+      })
+      .getSellerDataCompressed(startDate, endDate, Boolean(forceRemote));
+  }
+
+  function onDataError(err) {
+    setLoadingState(false);
+    document.getElementById('dashboardContent').classList.add('hidden');
+    const errorBox = document.getElementById('errorBox');
+    errorBox.textContent = 'Erro ao consultar a tabela consolidada: ' + (err.message || err);
+    errorBox.classList.remove('hidden');
+  }
+
+  function onDataSuccess(payload) {
+    rawPayload = payload;
+    filterState.date = null;
+    setLoadingState(false);
+
+    const granMap = { DAY: 'Visão Diária', WEEK: 'Visão Semanal', MONTH: 'Visão Mensal' };
+    const granLabel = granMap[payload.granularity] ? ` • ${granMap[payload.granularity]}` : '';
+    const batchInfo = payload.lastBatchUpdate ? ` • Atualizado em ${payload.lastBatchUpdate}` : '';
+    const prevInfo = payload.prevAvailable ? ` • Δ vs. ${payload.prevStartDate} a ${payload.prevEndDate}` : '';
+    document.getElementById('periodSubtitle').textContent =
+      `Período: ${payload.startDate} até ${payload.endDate}${granLabel}${batchInfo}${prevInfo}`;
+
+    const titleFemMap = { DAY: 'Diária', WEEK: 'Semanal', MONTH: 'Mensal' };
+    const titleMascMap = { DAY: 'Diário', WEEK: 'Semanal', MONTH: 'Mensal' };
+    const unitMap = { DAY: 'um dia', WEEK: 'uma semana', MONTH: 'um mês' };
+
+    const femLabel = titleFemMap[payload.granularity] || 'Diária';
+    const mascLabel = titleMascMap[payload.granularity] || 'Diário';
+    const unitLabel = unitMap[payload.granularity] || 'um período';
+
+    const titleUpdates = {
+      dailyChartTitle: `Evolução ${femLabel} (Clique em ${unitLabel} para filtrar)`,
+      funnelChartTitle: `Funil ${mascLabel}: Sessões (Visitas) vs. Taxa de Conversão (%)`,
+      slaTrendTitle: `Evolução ${femLabel}: OTD (%) e Prazo Prometido vs. Realizado`,
+      cancelTrendTitle: `Evolução ${femLabel}: Tickets de Reembolso vs. GMV Estimado (R$)`,
+      promoTrendTitle: `Evolução ${femLabel}: Rebate Magalu vs. Custo Seller & % Cobertura`,
+      profitTrendTitle: `Evolução ${femLabel}: Contribuição Líquida, Rebate & Take Rate (%)`
+    };
+    Object.entries(titleUpdates).forEach(([id, text]) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    });
+
+    populateSellerFilter(payload.availableSellers || []);
+    attachGlossaryTooltips();
+    updateHeaderAndChips();
+    setOrderViewMode(orderViewMode);
+  }
+
+  function populateSellerFilter(sellers) {
+    const select = document.getElementById('sellerFilter');
+    select.innerHTML = `<option value="ALL">Todas as lojas (${sellers.length})</option>`;
+    sellers.forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = s.name && s.name !== s.id ? `${s.name} (${s.id})` : s.id;
+      select.appendChild(opt);
+    });
+    select.value = sellers.some(s => s.id === filterState.seller) ? filterState.seller : 'ALL';
+  }
+
+  function renderAll() {
+    if (!rawPayload) return;
+    TAB_IDS.forEach(t => dirtyTabs.add(t));
+    renderTabById(activeTab);
+  }
+
+  // =========================================================================
+  // 6. EXPORTAÇÃO CSV CONTEXTUAL POR ABA
+  // =========================================================================
+  function exportCurrentViewCsv() {
+    if (activeTab === 'intraday') {
+      if (typeof exportIntradayCsv === 'function') exportIntradayCsv();
+      return;
+    }
+    if (!rawPayload) return;
+    const f = filterState;
+    const csvLines = [];
+    let fileTag = activeTab;
+
+    if (activeTab === 'cbt') {
+      if (typeof exportCbtDiagnosticCsv === 'function') exportCbtDiagnosticCsv();
+      return;
+    } else if (activeTab === 'profit') {
+      if (typeof exportProfitCsv === 'function') exportProfitCsv();
+      return;
+    } else if (activeTab === 'promo') {
+      csvLines.push(['periodo', 'loja', 'mecanica', 'campanha', 'categoria', 'uf', 'canal_parceiro', 'status_pedido', 'pedidos', 'itens', 'gmv_promocionado', 'desconto_total', 'rebate_magalu', 'custo_liquido_seller'].join(','));
+      (rawPayload.promoCube || [])
+        .filter(r =>
+          (promoOrderScope === 'ALL' || r[7] === 'Ativo') &&
+          (f.seller === 'ALL' || r[1] === f.seller) &&
+          (!f.date || r[0] === f.date) &&
+          (!f.promoType || r[2] === f.promoType) &&
+          (!f.promoCampaign || r[3] === f.promoCampaign) &&
+          (!f.category || r[4] === f.category) &&
+          (!f.uf || r[5] === f.uf) &&
+          (!f.salesChannel || r[6] === f.salesChannel)
+        )
+        .forEach(r => {
+          csvLines.push([
+            r[0], r[1], csvCell(r[2]), csvCell(r[3]), csvCell(r[4]), r[5], csvCell(r[6]), r[7],
+            r[8], r[9], (r[10] || 0).toFixed(2), (r[11] || 0).toFixed(2), (r[12] || 0).toFixed(2), (r[13] || 0).toFixed(2)
+          ].join(','));
+        });
+    } else if (activeTab === 'cancel') {
+      csvLines.push(['periodo', 'loja', 'estagio_cancelamento', 'uf', 'motivo_giba', 'categoria', 'tickets_reembolso', 'itens_cancelados', 'gmv_estimado_brl'].join(','));
+      (rawPayload.cancelCube || [])
+        .filter(r =>
+          (f.seller === 'ALL' || r[1] === f.seller) &&
+          (!f.date || r[0] === f.date) &&
+          (!f.cancelStage || r[2] === f.cancelStage) &&
+          (!f.uf || r[3] === f.uf) &&
+          (!f.cancelReason || r[4] === f.cancelReason) &&
+          (!f.category || r[5] === f.category)
+        )
+        .forEach(r => {
+          csvLines.push([
+            r[0], r[1], csvCell(r[2]), r[3], csvCell(r[4]), csvCell(r[5]),
+            r[6], r[7], (r[8] || 0).toFixed(2)
+          ].join(','));
+        });
+    } else if (activeTab === 'sla') {
+      csvLines.push(['periodo', 'loja', 'uf', 'faixa_sla', 'pedidos_ativos', 'entregues', 'no_prazo', 'atrasados_abertos', 'soma_dias_prometidos', 'soma_dias_realizados'].join(','));
+      (rawPayload.slaCube || [])
+        .filter(r => (f.seller === 'ALL' || r[1] === f.seller) && (!f.date || r[0] === f.date) && (!f.uf || r[2] === f.uf) && (!f.slaBucket || r[3] === f.slaBucket))
+        .forEach(r => {
+          csvLines.push([r[0], r[1], r[2], csvCell(r[3]), r[4], r[5], r[6], r[10], r[12].toFixed(2), r[13].toFixed(2)].join(','));
+        });
+    } else if (activeTab === 'traffic') {
+      csvLines.push(['periodo', 'loja', 'canal_ga4', 'dispositivo', 'sessoes', 'visitantes'].join(','));
+      (rawPayload.trafficCube || [])
+        .filter(r => (f.seller === 'ALL' || r[1] === f.seller) && (!f.date || r[0] === f.date) && (!f.acqChannel || r[2] === f.acqChannel) && (!f.device || r[3] === f.device))
+        .forEach(r => {
+          csvLines.push([r[0], r[1], csvCell(r[2]), r[3], r[4], r[5]].join(','));
+        });
+    } else if (activeTab === 'catalog') {
+      csvLines.push(['loja', 'categoria', 'skus_totais', 'skus_ativos', 'com_estoque', 'sem_estoque_ativo', 'unidades_estoque', 'visitas_30d'].join(','));
+      (rawPayload.catalogCategories || [])
+        .filter(c => (f.seller === 'ALL' || c.seller_id === f.seller) && (!f.category || c.category_name === f.category))
+        .forEach(c => {
+          csvLines.push([c.seller_id, csvCell(c.category_name), c.total_skus, c.active_skus, c.in_stock_skus, c.out_of_stock_active_skus, c.total_stock_units, c.sessions_period].join(','));
+        });
+    } else {
+      const modeLabel = orderViewMode === 'PROC' ? 'processados' : 'captados';
+      fileTag = `sales_${modeLabel}`;
+      csvLines.push(['regime', 'periodo', 'loja', 'etapa', 'uf', 'canal_parceiro', 'subcanal_ecomm', 'subpedidos', 'itens_vendidos', 'gmv_bruto', 'descontos', 'receita_liquida'].join(','));
+      getActiveOrdersCube()
+        .filter(r => {
+          const subCh = r[15] || r[4];
+          return (
+            (f.seller === 'ALL' || r[1] === f.seller) &&
+            (f.step === 'ALL' || r[2] === f.step) &&
+            (!f.date || r[0] === f.date) &&
+            (!f.uf || r[3] === f.uf) &&
+            (!f.salesChannel || r[4] === f.salesChannel) &&
+            (!f.subChannel || subCh === f.subChannel)
+          );
+        })
+        .forEach(r => {
+          const subCh = r[15] || r[4];
+          csvLines.push([modeLabel, r[0], r[1], csvCell(r[2]), r[3], csvCell(r[4]), csvCell(subCh), r[5], r[6], r[7].toFixed(2), r[8].toFixed(2), r[9].toFixed(2)].join(','));
+        });
+    }
+
+    const blob = new Blob(['\uFEFF' + csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cbt_${fileTag}_${f.seller}_${rawPayload.startDate}_${rawPayload.endDate}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+</script>

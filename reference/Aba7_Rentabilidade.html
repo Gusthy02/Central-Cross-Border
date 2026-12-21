@@ -1,0 +1,169 @@
+<!-- =========================================================================
+     ABA 8: RENTABILIDADE MAGALU, TAKE RATE & CÂMBIO (FX)
+     Controlador JS: Scripts_Rentabilidade.html
+     ========================================================================= -->
+<section id="tab_profit" role="tabpanel" aria-labelledby="tabBtn_profit" class="hidden space-y-5">
+
+  <!-- 1. BARRA DE CONTROLE DE ESCOPO + BADGES DE CÂMBIO E PERDA -->
+  <section aria-label="Escopo de rentabilidade e câmbio" class="panel-card !py-3 !px-4 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+    <div class="flex flex-wrap items-center gap-3">
+      <span class="text-xs font-bold uppercase tracking-wider text-slate-500">Escopo Financeiro:</span>
+      <div role="group" aria-label="Alternar escopo entre pedidos ativos e todos aprovados" class="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5">
+        <button type="button" onclick="setProfitOrderScope('ACTIVE')" id="profitScopeBtn_ACTIVE" aria-pressed="true" class="px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-600 text-white shadow-sm transition">
+          Ativos (Líquido de Cancelados)
+        </button>
+        <button type="button" onclick="setProfitOrderScope('ALL')" id="profitScopeBtn_ALL" aria-pressed="false" class="px-3 py-1.5 text-xs font-semibold rounded-md text-slate-600 hover:text-slate-900 transition">
+          Todos Aprovados (Bruto)
+        </button>
+      </div>
+      <p id="profitScopeHint" class="panel-subtitle">
+        Comissão Maestro cruzada com Rebate Magalu em pedidos ativos aprovados
+      </p>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2">
+      <span id="profitFxRateBadge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 tabular-nums">
+        Câmbio Pond.: -
+      </span>
+      <span id="profitMarginRetentionBadge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums">
+        Retenção de Margem: -
+      </span>
+    </div>
+  </section>
+
+  <!-- Alerta condicional quando PROFIT_FX ainda não retornou linhas -->
+  <div id="profitEmptyAlert" role="alert" class="hidden bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-xl text-xs">
+    <strong>Atenção:</strong> O bloco <code>PROFIT_FX</code> não retornou registros para este período (o backfill inicial cobre os últimos 75 dias). Selecione uma janela recente (7D, 15D, 30D) ou aguarde o acúmulo histórico diário.
+  </div>
+
+  <!-- 2. 6 KPIs EXECUTIVOS DE RENTABILIDADE MAGALU -->
+  <section aria-label="Indicadores de rentabilidade Magalu" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+    <article class="kpi-card kpi-card-base animate-enter delay-1 border-t-blue-600">
+      <p class="kpi-label">Comissão Bruta Magalu</p>
+      <p class="kpi-value text-slate-900" id="profKpiComm">R$ 0,00</p>
+      <p class="kpi-sub" id="profKpiCommSub">Take Rate Bruto: 0,0%</p>
+    </article>
+
+    <article role="button" tabindex="0" onclick="switchTab('promo')" class="kpi-card kpi-card-base cursor-pointer animate-enter delay-2 border-t-amber-500">
+      <p class="kpi-label">Rebate Magalu Pago ↗</p>
+      <p class="kpi-value text-amber-600" id="profKpiRebate">R$ 0,00</p>
+      <p class="kpi-sub" id="profKpiRebateSub">0,0% da comissão bruta</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-3 border-t-emerald-600">
+      <p class="kpi-label">Contribuição Líquida</p>
+      <p class="kpi-value text-emerald-700" id="profKpiContrib">R$ 0,00</p>
+      <p class="text-xs font-semibold text-emerald-700 mt-1" id="profKpiContribSub">Take Rate Líquido: 0,0%</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-4 border-t-indigo-500">
+      <p class="kpi-label">ROI Magalu de Rebate</p>
+      <p class="kpi-value text-indigo-600" id="profKpiRoi">0,0x</p>
+      <p class="kpi-sub" id="profKpiRoiSub">Comissão por R$ 1 rebate</p>
+    </article>
+
+    <article class="kpi-card kpi-card-base animate-enter delay-5 border-t-sky-500">
+      <p class="kpi-label">GMV em Moeda Est. (FX)</p>
+      <p class="kpi-value text-sky-700" id="profKpiFx">US$ 0,00</p>
+      <p class="kpi-sub" id="profKpiFxSub">Comissão FX: US$ 0,00</p>
+    </article>
+
+    <article role="button" tabindex="0" onclick="switchTab('cancel')" class="kpi-card kpi-card-base cursor-pointer animate-enter delay-6 border-t-rose-500">
+      <p class="kpi-label">Comissão Perdida (Canc.) ↗</p>
+      <p class="kpi-value text-rose-600" id="profKpiLostComm">R$ 0,00</p>
+      <p class="kpi-sub" id="profKpiLostCommSub">0 ped. • 0,0% do bruto</p>
+    </article>
+  </section>
+
+  <!-- 3. EVOLUÇÃO DE RENTABILIDADE / CÂMBIO + WATERFALL P&L MAGALU -->
+  <section aria-label="Evolução da rentabilidade e cascata de margem" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <article class="panel-card lg:col-span-8">
+      <header class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+          <h2 id="profitTrendTitle" class="panel-title">Evolução Diária: Contribuição Líquida, Rebate & Take Rate (%)</h2>
+          <p id="profitTrendHint" class="text-xs text-slate-400">Clique em um período para cruzar filtros em todas as abas</p>
+        </div>
+        <div role="group" aria-label="Modo de visualização da evolução" class="segmented-group text-xs">
+          <button type="button" id="profitChartBtn_margin" onclick="setProfitChartMode('margin')" class="px-2.5 py-1 rounded-md font-semibold bg-white text-blue-600 shadow-sm transition">Margem & Take Rate</button>
+          <button type="button" id="profitChartBtn_fx" onclick="setProfitChartMode('fx')" class="px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition">Volume FX & Câmbio</button>
+        </div>
+      </header>
+      <div class="h-72">
+        <canvas id="profitTrendChart"></canvas>
+      </div>
+    </article>
+
+    <article class="panel-card lg:col-span-4 flex flex-col justify-between">
+      <header class="mb-2">
+        <h2 class="panel-title">Cascata de Margem Magalu (P&L)</h2>
+        <p class="text-xs text-slate-400">Da Comissão Bruta Aprovada até a Contribuição Líquida</p>
+      </header>
+      <div class="h-60">
+        <canvas id="profitWaterfallChart"></canvas>
+      </div>
+      <p id="profitWaterfallSummary" class="text-xs text-slate-600 bg-slate-50 rounded-lg p-2.5 mt-2 border border-slate-100">
+        Aguardando dados de comissão no recorte selecionado.
+      </p>
+    </article>
+  </section>
+
+  <!-- 4. MATRIZ ESTRATÉGICA (VOLUME vs. TAKE RATE LÍQ.) + RENTABILIDADE POR CANAL -->
+  <section aria-label="Quadrante estratégico de sellers e margem por canal" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <article class="panel-card lg:col-span-7">
+      <header class="mb-3">
+        <h2 class="panel-title">Quadrante de Rentabilidade: GMV (R$) vs. Take Rate Líquido (%)</h2>
+        <p class="text-xs text-slate-400">Tamanho do ponto = Contribuição Líquida • Clique em um seller para filtrar todo o painel</p>
+      </header>
+      <div class="h-72">
+        <canvas id="profitScatterChart"></canvas>
+      </div>
+    </article>
+
+    <article class="panel-card lg:col-span-5">
+      <header class="mb-3">
+        <h2 class="panel-title">Rentabilidade por Canal de Venda</h2>
+        <p class="text-xs text-slate-400">Contribuição Líquida vs. Rebate por macrocanal • Clique para filtrar o canal</p>
+      </header>
+      <div class="h-72">
+        <canvas id="profitChannelChart"></canvas>
+      </div>
+    </article>
+  </section>
+
+  <!-- 5. TABELA P&L COMPLETA POR SELLER -->
+  <section aria-labelledby="profitMatrixTitle" class="panel-card">
+    <header class="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <div>
+        <h2 id="profitMatrixTitle" class="panel-title">P&L e Rentabilidade Detalhada por Seller (Clique para cruzar o painel)</h2>
+        <p class="panel-subtitle">Conciliação direta: Comissão Bruta Maestro − Rebate Magalu = Contribuição Líquida</p>
+      </div>
+      <label for="profitSellerSearch" class="sr-only">Buscar seller</label>
+      <input type="search" id="profitSellerSearch" oninput="renderProfitTab()" placeholder="Filtrar seller_id ou moeda..." class="border border-slate-300 rounded-lg px-3 py-1.5 text-xs w-60 focus:ring-2 focus:ring-blue-500 focus:outline-none">
+    </header>
+
+    <div class="table-scroll">
+      <table class="data-table text-xs">
+        <thead>
+          <tr>
+            <th scope="col" class="py-2 pr-2 sortable" onclick="sortProfitTable('id')">Seller ID</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortProfitTable('fxRate')">Moeda / FX</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortProfitTable('gmvBrl')">GMV BRL</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortProfitTable('fxTotal')">Total FX</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortProfitTable('commBrl')">Comissão Bruta</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortProfitTable('trGross')">TR Bruto</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortProfitTable('rebateBrl')">Rebate Magalu</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortProfitTable('contribBrl')">Contrib. Líq. ▾</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortProfitTable('trNet')">TR Líquido</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortProfitTable('metaTrLiqPct')">Meta TR Líq.</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortProfitTable('trNetVsMeta')">Δ Meta (p.p.)</th>
+            <th scope="col" class="py-2 px-2 w-24">Share Margem</th>
+            <th scope="col" class="py-2 px-2 text-right sortable" onclick="sortProfitTable('roiRebate')">ROI Reb.</th>
+            <th scope="col" class="py-2 pl-2 text-right sortable" onclick="sortProfitTable('lostCommBrl')">Perda Canc.</th>
+          </tr>
+        </thead>
+        <tbody id="profitSellerTableBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+</section>
